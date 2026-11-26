@@ -32,7 +32,7 @@ const ja = {
 
   note: "刻み",
   count: "枚数",
-  level: "判定",
+  level: "許容範囲",
   goalPrefix: "BPM{bpm} の {div}分（{ms}ms）で",
   goalCount: "{n}枚 回し切る",
   goalEndless: "何枚続くか",
@@ -61,6 +61,10 @@ const ja = {
   inputSpeed: "入力速度",
   scaleMs: "間隔(ms)",
   scaleNote: "刻み(n分)",
+  axisMax: "上限 {ms}ms",
+  axisMaxLabel: "縦軸の上限",
+  overflowScroll: "スクロール",
+  overflowFit: "全体表示",
 
   bindHint: "左クリック: 割り当て  右クリック: クリア",
   bindHelp: "左クリック: 入力待ち  |  右クリック: 割り当てクリア",
@@ -96,7 +100,7 @@ const en: Record<TextKey, string> = {
 
   note: "Note value",
   count: "Count",
-  level: "Level",
+  level: "Tolerance",
   goalPrefix: "Hold 1/{div} notes at {bpm} BPM ({ms} ms)",
   goalCount: "for {n} scratches",
   goalEndless: "as long as you can",
@@ -125,6 +129,10 @@ const en: Record<TextKey, string> = {
   inputSpeed: "Input Speed",
   scaleMs: "Interval (ms)",
   scaleNote: "Note value (1/n)",
+  axisMax: "Max {ms}ms",
+  axisMaxLabel: "Vertical axis maximum",
+  overflowScroll: "Scroll",
+  overflowFit: "Fit all",
 
   bindHint: "Left click: assign  Right click: clear",
   bindHelp: "Left click: wait for input  |  Right click: clear binding",

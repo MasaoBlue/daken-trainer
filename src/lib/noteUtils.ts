@@ -14,12 +14,3 @@ export function nearestNoteDiv(intervalMs: number, bpm: number): number {
 export function nearestNoteDivision(intervalMs: number, bpm: number): string {
   return `${nearestNoteDiv(intervalMs, bpm)}分相当`;
 }
-
-// 音符区分の色（4分=グレー(遅い) → 32分=赤(速い)）
-export function noteColor(d: number): string {
-  const t = (d - 4) / (32 - 4);
-  const r = Math.round(80 + t * 175);
-  const g = Math.round(80 - t * 60);
-  const b = Math.round(80 - t * 60);
-  return `rgb(${r},${g},${b})`;
-}

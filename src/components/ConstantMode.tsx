@@ -201,7 +201,7 @@ export default function ConstantMode({
       </CardHeader>
       <CardContent className="px-3 pb-3 flex flex-col gap-2">
         {/* 目的: 今の設定で何をすればよいかを 1 文で */}
-        <div className="text-[11px] leading-relaxed rounded-md bg-muted px-2 py-1.5 text-zinc-300">
+        <div className="text-xs leading-relaxed rounded-md bg-muted px-2 py-1.5 text-zinc-300">
           {t("goalPrefix", { bpm, div: settings.noteDiv, ms: Math.round(targetForDisplay * 10) / 10 })}
           <br />
           <b className="text-white">
@@ -211,7 +211,7 @@ export default function ConstantMode({
 
         {/* 音符 */}
         <div className="flex flex-col gap-1">
-          <span className="text-[10px] text-muted-foreground">{t("note")}</span>
+          <span className="text-xs text-muted-foreground">{t("note")}</span>
           <Segmented
             options={CONSTANT_NOTE_DIVS}
             value={settings.noteDiv}
@@ -222,7 +222,7 @@ export default function ConstantMode({
 
         {/* 目標枚数 */}
         <div className="flex flex-col gap-1">
-          <span className="text-[10px] text-muted-foreground">{t("count")}</span>
+          <span className="text-xs text-muted-foreground">{t("count")}</span>
           <Segmented
             options={CONSTANT_TARGET_COUNTS}
             value={settings.targetCount}
@@ -234,8 +234,9 @@ export default function ConstantMode({
 
         {/* 判定 (許容幅) */}
         <div className="flex flex-col gap-1">
-          <span className="text-[10px] text-muted-foreground flex justify-between">
+          <span className="text-xs text-muted-foreground flex justify-between">
             <span>{t("level")}</span>
+            {/* % は目標間隔に対する割合。実際の ms 範囲はグラフの許容ラインで示す */}
             <span className="tabular-nums">±{Math.round(level.ratio * 100)}%</span>
           </span>
           <Segmented
@@ -259,7 +260,7 @@ export default function ConstantMode({
             {!endless && <span className="text-sm font-normal text-muted-foreground"> / {settings.targetCount}</span>}
           </div>
           {endless ? (
-            <div className="text-[10px] text-muted-foreground text-center tabular-nums">
+            <div className="text-xs text-muted-foreground text-center tabular-nums">
               BEST {best > 0 ? best : "—"}
             </div>
           ) : (
@@ -315,7 +316,7 @@ export default function ConstantMode({
         {state === "done" && (armed ? (
           <span className="text-xs animate-pulse text-center">{t("promptRetry")}</span>
         ) : (
-          <span className="text-[10px] text-muted-foreground text-center">{t("promptKeep")}</span>
+          <span className="text-xs text-muted-foreground text-center">{t("promptKeep")}</span>
         ))}
       </CardContent>
     </Card>

@@ -31,7 +31,9 @@ pub fn default_config() -> Value {
             "greenNum": 1000,
             "gridMode": "time",
             "gridSubdivision": 4,
-            "chartScale": "linear"
+            "chartScale": "linear",
+            "chartMaxMs": 500,
+            "chartOverflow": "scroll"
         },
         "tempo": {
             "bpm": 150,

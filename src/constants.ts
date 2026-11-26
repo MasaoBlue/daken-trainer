@@ -56,6 +56,9 @@ export const CHART_W = 570;
 export const CHART_H = 160;
 export const CHART_PAD_L = 42;
 export const GREEN_NUM_DEFAULT = 1000;
+// 棒グラフ (間隔(ms) 表示) の縦軸上限の選択肢
+export const CHART_MAX_MS_OPTIONS = [500, 400, 300, 200] as const;
+export const CHART_MAX_MS_DEFAULT = 500;
 
 // 旧 localStorage キーはマイグレーション専用となったため lib/storage.ts に
 // 集約 (こちらからは削除)。

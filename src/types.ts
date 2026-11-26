@@ -131,6 +131,10 @@ export interface AppConfig {
     gridSubdivision: 4 | 8 | 16;
     // 棒グラフの Y軸。linear = 間隔 (ms、標準) / log = 音符 (何分相当か)
     chartScale?: "log" | "linear";
+    // 棒グラフ (linear 表示) の縦軸上限 ms。500 (標準) / 400 / 300 / 200
+    chartMaxMs?: number;
+    // バーが表示幅を超えたとき。scroll = 最新を追ってスクロール (標準) / fit = 細くして全部表示
+    chartOverflow?: "scroll" | "fit";
     // 表示言語。未設定なら起動時にロケールから決める
     language?: "ja" | "en";
   };

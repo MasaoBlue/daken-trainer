@@ -27,8 +27,9 @@ import {
   CHART_BAR_W, CHART_W, CHART_H, CHART_PAD_L, GREEN_NUM_DEFAULT,
   LANE_DEFS, KEY_DEFS, laneAccentColor,
   CONSTANT_DEFAULTS, normalizeConstantSettings, CHALLENGE_DURATIONS, CHALLENGE_DURATION_DEFAULT,
+  CHART_MAX_MS_OPTIONS, CHART_MAX_MS_DEFAULT,
 } from "./constants";
-import { nearestNoteDiv, noteColor } from "./lib/noteUtils";
+import { nearestNoteDiv } from "./lib/noteUtils";
 import { readConfig, writeConfig } from "./lib/storage";
 import { detectLang, makeT, type Lang, type TextKey } from "./lib/i18n";
 import { cn } from "@/lib/utils";
@@ -306,10 +307,11 @@ function computeConstantInfo(
 // 現在の linear モード Y軸 range を決定する
 // - Constant モード時: 許容比率 (±X%) に合わせて zoom (threshold ラインがハミ出ないよう
 //   許容幅の +15% を表示)
-// - それ以外: 1ms 〜 (scrResetMs - 1)
+// - それ以外: 1ms 〜 (chartMaxMs - 1)。chartMaxMs はユーザーが選ぶ縦軸の上限
+//   (連皿しきい値「最大間隔」とは独立。表示だけに効き、カウントには影響しない)
 function computeLinRange(
   constantInfo: { targetMs: number; lowerMs: number; upperMs: number } | null,
-  scrResetMs: number,
+  chartMaxMs: number,
 ): { minMs: number; maxMs: number } {
   if (constantInfo !== null) {
     const halfThresholdMs = constantInfo.targetMs - constantInfo.lowerMs; // = target * ratio
@@ -319,7 +321,7 @@ function computeLinRange(
       maxMs: Math.round(constantInfo.targetMs + halfRange),
     };
   }
-  return { minMs: 1, maxMs: Math.max(2, scrResetMs - 1) };
+  return { minMs: 1, maxMs: Math.max(2, chartMaxMs - 1) };
 }
 
 // 横スクロール時もY軸ラベルが見えるよう、スクロール領域の外に固定overlayで描画する
@@ -419,8 +421,8 @@ function drawYAxisLabels(
       if (!LABELED_DIVS.has(d)) continue;
       const y = msToY(ms);
       if (y < PAD_T || y > PAD_T + plotH) continue;
-      // log: 線・ラベル・ティックすべて NOTE_COLOR(d) で統一
-      const color = noteColor(d);
+      // log: 線・ラベル・ティックは linear の目盛りと同じ無彩色で統一
+      const color = "#888";
       ctx.strokeStyle = "#000";
       ctx.lineWidth = 4;
       ctx.lineJoin = "round";
@@ -442,6 +444,21 @@ function pickTickStep(rangeMs: number): number {
   return 100;
 }
 
+// バーが表示幅を超えたときの見せ方
+// - scroll: バー幅は固定のまま canvas を横に伸ばし、最新が見えるよう自動スクロールする
+// - fit:    canvas は表示幅のまま、バーを細くして全部を 1 画面に収める
+type ChartOverflow = "scroll" | "fit";
+const CHART_OVERFLOWS: ReadonlyArray<ChartOverflow> = ["scroll", "fit"];
+
+// 表示幅とバー本数から、canvas 幅と 1 本あたりの幅を決める
+function chartLayout(overflow: ChartOverflow, containerW: number, count: number): { canvasW: number; barW: number } {
+  if (overflow === "fit") {
+    const avail = Math.max(1, containerW - CHART_PAD_L);
+    return { canvasW: containerW, barW: count * CHART_BAR_W > avail ? avail / count : CHART_BAR_W };
+  }
+  return { canvasW: Math.max(containerW, CHART_PAD_L + count * CHART_BAR_W), barW: CHART_BAR_W };
+}
+
 function drawBarChart(
   ctx: CanvasRenderingContext2D,
   intervals: IntervalEntry[],
@@ -453,6 +470,7 @@ function drawBarChart(
   linRange: { minMs: number; maxMs: number },
   constantInfo: { targetMs: number; lowerMs: number; upperMs: number } | null,
   graphLaneId: string,
+  barW: number,
 ) {
   ctx.clearRect(0, 0, w, h);
   ctx.fillStyle = "#111";
@@ -461,7 +479,6 @@ function drawBarChart(
   // 音符区分: 4〜32の全整数（5分・7分などのタプレットも含む）
   const ALL_DIVS = Array.from({ length: 29 }, (_, i) => i + 4); // 4〜32
   const LABELED_DIVS = new Set([4, 8, 12, 16, 24, 32]); // 5,6,7は除去
-  const NOTE_COLOR = noteColor;
   const beatMs = bpm > 0 ? 60000 / bpm : 0;
   const noteRefMs = ALL_DIVS.map(d => ({ d, ms: beatMs > 0 ? beatMs / (d / 4) : 0 }));
   // 上=速い(小さいms=32分)、下=遅い(大きいms=4分)
@@ -494,7 +511,6 @@ function drawBarChart(
   };
 
   const count = intervals.length;
-  const barW = CHART_BAR_W;
 
   // Y軸リファレンスライン (ラベルは drawYAxisLabels に分離)
   if (scaleMode === "linear") {
@@ -524,8 +540,8 @@ function drawBarChart(
       if (!isLabeled) continue;
       const y = msToY(ms);
       if (y < PAD_T || y > PAD_T + plotH) continue;
-      ctx.strokeStyle = NOTE_COLOR(d);
-      ctx.globalAlpha = 0.75;
+      ctx.strokeStyle = "#888";
+      ctx.globalAlpha = 0.5;
       ctx.setLineDash([4, 3]);
       ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(plotX, y); ctx.lineTo(w, y); ctx.stroke();
@@ -563,19 +579,22 @@ function drawBarChart(
   ctx.stroke();
 
   // バー描画（左から並べる、最新が右端）
-  // 棒の色: グラデーションは「グラフ全高基準で固定」
-  // 上端(PAD_T)=32分色(赤)、下端(yBottom)=4分色(グレー)
-  // → 同じ高さのピクセルは常に同じ色。短いバーは下側のグレー寄りだけ表示され、
-  //    長いバーほど上部の赤い領域までグラデが伸びる
-  const DIR_INDICATOR_H = Math.max(1, Math.floor(barW * 0.4)); // 上端の方向色の高さ
+  // 棒の色: 本体は無彩色 (グレースケール) にして、意味のある色
+  // (上端の押し/引きの方向色、Constant の目標・許容ライン) だけが目立つようにする。
+  // グラデーションは「グラフ全高基準で固定」: 上端(PAD_T)=明るいグレー、下端=暗いグレー
+  // → 同じ高さのピクセルは常に同じ色。長いバーほど上部の明るい領域まで伸びる
+  // 上端の方向色の高さ。全体表示でバーが細くなっても方向色が読めるよう、高さは標準幅基準で固定
+  const DIR_INDICATOR_H = Math.max(1, Math.floor(CHART_BAR_W * 0.4));
+  // バー i の左端 X。全体表示では barW が小数になるので、整数に丸めて輪郭をぼかさない
+  const barX = (i: number) => plotX + Math.round(i * barW);
   const yBottomAll = PAD_T + plotH;
   const barGrad = ctx.createLinearGradient(0, PAD_T, 0, yBottomAll);
-  barGrad.addColorStop(0, NOTE_COLOR(32));   // 上端=32分の赤
-  barGrad.addColorStop(1, "rgb(80,80,80)"); // 下端=ダークグレー
+  barGrad.addColorStop(0, "rgb(140,140,140)"); // 上端=明るいグレー
+  barGrad.addColorStop(1, "rgb(64,64,64)");    // 下端=暗いグレー
   // 左詰めで配置（右端は固定幅内に収まる）
   for (let i = 0; i < count; i++) {
     const { ms, dir } = intervals[i];
-    const x = plotX + i * barW;
+    const x = barX(i);
     const yBottom = yBottomAll;
     const yTop = Math.min(Math.max(PAD_T, msToY(ms)), yBottom - DIR_INDICATOR_H);
     const barH = yBottom - yTop;
@@ -583,7 +602,9 @@ function drawBarChart(
     // constants.ts の laneAccentColor に集約済み)
     const dirColor = laneAccentColor(graphLaneId, dir);
 
-    const bx = x, bw = barW - 1;
+    // バー間の 1px の隙間は、3px 以上の幅があるときだけ空ける (細いバーが消えないように)
+    const slotW = barX(i + 1) - x;
+    const bx = x, bw = Math.max(1, slotW >= 3 ? slotW - 1 : slotW);
     if (ms === 0) {
       // 1枚目（intervalなし）: 縦幅100%・方向色のみ
       ctx.fillStyle = dirColor;
@@ -600,14 +621,16 @@ function drawBarChart(
   }
 
   // X軸ラベル（枚数）: 1, 10, 20, 30...
+  // 入力の有無にかかわらず、表示範囲に入る枚数ぶんを最初から全部出す。
+  // バーが細いとき (全体表示) はラベルが重ならないよう刻みを粗くする。
   ctx.fillStyle = "#aaa";
   ctx.font = "bold 11px monospace";
   ctx.textAlign = "center";
-  const tickStep = 10;
+  const capacity = Math.max(count, Math.floor((w - plotX) / barW));
+  const tickStep = [10, 20, 50, 100, 200, 500, 1000].find(s => s * barW >= 28) ?? 2000;
   const tickList = [1];
-  for (let n = tickStep; n <= count; n += tickStep) tickList.push(n);
+  for (let n = tickStep; n <= capacity; n += tickStep) tickList.push(n);
   for (const n of tickList) {
-    if (n > count) break;
     const idx = n - 1;
     const x = plotX + idx * barW + barW / 2;
     ctx.strokeStyle = "#666";
@@ -762,6 +785,13 @@ export default function App() {
   // チャートスケール (linear = ms / log = 音符)
   const [chartScale, setChartScale] = useState<ChartScale>("linear");
   const chartScaleRef = useRef<ChartScale>("linear");
+  // バーが表示幅を超えたときの見せ方 (scroll / fit) と、現在のバー 1 本の幅 (tooltip の当たり判定用)
+  const [chartOverflow, setChartOverflow] = useState<ChartOverflow>("scroll");
+  const chartOverflowRef = useRef<ChartOverflow>("scroll");
+  const chartBarWRef = useRef<number>(CHART_BAR_W);
+  // 縦軸の上限 (間隔(ms) 表示のとき。Constant は目標間隔まわりを自動拡大するので対象外)
+  const [chartMaxMs, setChartMaxMs] = useState<number>(CHART_MAX_MS_DEFAULT);
+  const chartMaxMsRef = useRef<number>(CHART_MAX_MS_DEFAULT);
 
   // 表示言語 (config 読み込みまではロケールから決めた値)
   const [lang, setLang] = useState<Lang>(detectLang);
@@ -870,6 +900,15 @@ export default function App() {
         setClapOn(config.scratch.clapOn);
         setPhoenixWan(config.input.phoenixWan);
         invoke("set_phoenix_wan_mode", { enabled: config.input.phoenixWan }).catch(console.error);
+        if (config.display.chartOverflow === "scroll" || config.display.chartOverflow === "fit") {
+          chartOverflowRef.current = config.display.chartOverflow;
+          setChartOverflow(config.display.chartOverflow);
+        }
+        const savedMax = CHART_MAX_MS_OPTIONS.find(v => v === config.display.chartMaxMs);
+        if (savedMax !== undefined) {
+          chartMaxMsRef.current = savedMax;
+          setChartMaxMs(savedMax);
+        }
         if (config.display.chartScale === "log" || config.display.chartScale === "linear") {
           chartScaleRef.current = config.display.chartScale;
           setChartScale(config.display.chartScale);
@@ -986,10 +1025,10 @@ export default function App() {
   useEffect(() => {
     if (axisCtxRef.current) {
       const ci = computeConstantInfo(appMode, bpm, constantSettings.noteDiv, constantSettings.thresholdRatio);
-      const linRange = computeLinRange(ci, scrResetMsBase);
+      const linRange = computeLinRange(ci, chartMaxMs);
       drawYAxisLabels(axisCtxRef.current, CHART_H, bpm, chartScale, linRange, ci);
     }
-  }, [chartScale, bpm, appMode, scrResetMsBase, constantSettings]);
+  }, [chartScale, chartMaxMs, bpm, appMode, constantSettings]);
 
   // Constant の設定変更: state / 描画用 ref / config.json をまとめて更新
   const handleConstantSettingsChange = useCallback((s: ConstantSettings) => {
@@ -1378,7 +1417,7 @@ export default function App() {
       axisCtxRef.current = axisCanvasRef.current.getContext("2d");
       if (axisCtxRef.current) {
         const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current);
-        const linRange = computeLinRange(ci, scrResetMsBaseRef.current);
+        const linRange = computeLinRange(ci, chartMaxMsRef.current);
         drawYAxisLabels(axisCtxRef.current, CHART_H, bpmRef.current, chartScaleRef.current, linRange, ci);
       }
     }
@@ -1395,8 +1434,8 @@ export default function App() {
         if (w > 0 && w !== chartWidthRef.current) {
           chartWidthRef.current = w;
           if (chartCanvasRef.current && chartCtxRef.current) {
-            const neededW = CHART_PAD_L + intervalHistoryRef.current.length * CHART_BAR_W;
-            const cw = Math.max(w, neededW);
+            const { canvasW: cw, barW } = chartLayout(chartOverflowRef.current, w, intervalHistoryRef.current.length);
+            chartBarWRef.current = barW;
             chartCanvasRef.current.width = cw;
             const cs = challengeStateRef.current;
             const cbr = cs === "running"
@@ -1405,8 +1444,8 @@ export default function App() {
               ? { startIdx: challengeBarStartIdx.current, endIdx: challengeBarEndIdx.current }
               : null;
             const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current);
-            const linRange = computeLinRange(ci, scrResetMsBaseRef.current);
-            drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cbr, chartScaleRef.current, linRange, ci, graphLaneRef.current);
+            const linRange = computeLinRange(ci, chartMaxMsRef.current);
+            drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cbr, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW);
           }
         }
       });
@@ -1571,8 +1610,9 @@ export default function App() {
           ? { startIdx: challengeBarStartIdx.current, endIdx: challengeBarEndIdx.current }
           : null;
         // キャンバス幅をバー数に応じて拡張（コンテナ幅以上にする）
-        const neededW = CHART_PAD_L + intervalHistoryRef.current.length * CHART_BAR_W;
-        const cw = Math.max(chartWidthRef.current, neededW);
+        // scroll: バー数に応じて canvas を拡張 / fit: 表示幅のままバーを細くする
+        const { canvasW: cw, barW } = chartLayout(chartOverflowRef.current, chartWidthRef.current, intervalHistoryRef.current.length);
+        chartBarWRef.current = barW;
         if (chartCanvasRef.current.width !== cw) {
           chartCanvasRef.current.width = cw;
           // 右端に自動スクロール
@@ -1581,8 +1621,8 @@ export default function App() {
           }
         }
         const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current);
-        const linRange = computeLinRange(ci, scrResetMsBaseRef.current);
-        drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cBarRange, chartScaleRef.current, linRange, ci, graphLaneRef.current);
+        const linRange = computeLinRange(ci, chartMaxMsRef.current);
+        drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cBarRange, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW);
       }
       // チャレンジモード: タイマー更新
       if (challengeStateRef.current === "running") {
@@ -1777,7 +1817,7 @@ export default function App() {
             updateConfig("display", { language: l });
           }}
           className="ml-4"
-          buttonClassName="h-7 px-2 text-xs"
+          buttonClassName="h-7 px-2"
         />
         <Button
           size="sm"
@@ -1829,7 +1869,7 @@ export default function App() {
               <CardTitle className="text-xs text-muted-foreground">Free</CardTitle>
             </CardHeader>
             <CardContent className="px-3 pb-3">
-              <p className="text-[11px] leading-relaxed text-muted-foreground">{t("freeHint")}</p>
+              <p className="text-xs leading-relaxed text-muted-foreground">{t("freeHint")}</p>
             </CardContent>
           </Card>
         )}
@@ -1846,7 +1886,7 @@ export default function App() {
           </CardHeader>
           <CardContent className="px-3 pb-3 flex flex-col gap-2 items-center">
             {/* 時間選択ボタン: 選択中の時間は常に強調。選び直すと「入力で開始」に戻る */}
-            <span className="text-[10px] text-muted-foreground self-start">{t("time")}</span>
+            <span className="text-xs text-muted-foreground self-start">{t("time")}</span>
             <div className="grid grid-cols-3 gap-1 w-full">
               {CHALLENGE_DURATIONS.map(d => (
                 <Button
@@ -1886,7 +1926,7 @@ export default function App() {
 
             {/* カウント表示（SCR/KEY自動判別） */}
             <div className="text-center w-full">
-              <span className="text-[10px] text-muted-foreground">
+              <span className="text-xs text-muted-foreground">
                 {t(challengeInputType === "key" ? "presses" : "scratches")}
               </span>
               <div className={`font-mono text-3xl font-bold tabular-nums ${
@@ -1966,7 +2006,7 @@ export default function App() {
             {challengeState === "done" && (challengeArmed ? (
               <span className="text-xs animate-pulse">{t("promptRetry")}</span>
             ) : (
-              <span className="text-[10px] text-muted-foreground">{t("promptKeep")}</span>
+              <span className="text-xs text-muted-foreground">{t("promptKeep")}</span>
             ))}
           </CardContent>
         </Card>
@@ -2251,22 +2291,22 @@ export default function App() {
           </CardHeader>
           <CardContent className="px-3 pb-3 flex flex-col gap-2">
             <div className="flex items-center justify-between">
-              <span className="text-[10px] text-muted-foreground">{t("infoCount")}</span>
+              <span className="text-xs text-muted-foreground">{t("infoCount")}</span>
               <span className={`text-sm font-bold tabular-nums ${inputInfo.count > 0 ? "text-yellow-300" : "text-muted"}`}>
                 {inputInfo.count > 0 ? inputInfo.count : "—"}
               </span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-[10px] text-muted-foreground">{t("infoInterval")}</span>
+              <span className="text-xs text-muted-foreground">{t("infoInterval")}</span>
               <span className={`text-xs tabular-nums font-mono ${inputActive ? "text-white" : "text-zinc-400"}`}>
-                <span className="inline-block w-12 text-right">{inputInfo.intervalMs !== null ? `${inputInfo.intervalMs}ms` : "—"}</span>
+                <span className="inline-block w-10 text-right">{inputInfo.intervalMs !== null ? `${inputInfo.intervalMs}ms` : "—"}</span>
                 <span className="inline-block w-16 text-right">{inputInfo.noteDivision !== null ? `(${t("noteApprox", { d: inputInfo.noteDivision })})` : ""}</span>
               </span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-[10px] text-muted-foreground">{t("infoAvg")}</span>
+              <span className="text-xs text-muted-foreground">{t("infoAvg")}</span>
               <span className={`text-xs tabular-nums font-mono ${inputActive ? "text-white" : "text-zinc-400"}`}>
-                <span className="inline-block w-12 text-right">{inputInfo.avgIntervalMs !== null ? `${inputInfo.avgIntervalMs}ms` : "—"}</span>
+                <span className="inline-block w-10 text-right">{inputInfo.avgIntervalMs !== null ? `${inputInfo.avgIntervalMs}ms` : "—"}</span>
                 <span className="inline-block w-16 text-right">{inputInfo.avgNoteDivision !== null ? `(${t("noteApprox", { d: inputInfo.avgNoteDivision })})` : ""}</span>
               </span>
             </div>
@@ -2288,7 +2328,7 @@ export default function App() {
                   value={graphLane}
                   onValueChange={(v) => switchGraphLane(v)}
                 >
-                  <SelectTrigger className="h-6 w-20 text-[10px]">
+                  <SelectTrigger className="h-6 w-20 text-xs">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -2300,18 +2340,55 @@ export default function App() {
                 </Select>
               )}
             </div>
-            {/* Y軸の読み方: ms (間隔。標準) / 音符 (何分相当か) */}
-            <Segmented<ChartScale>
-              options={CHART_SCALES}
-              value={chartScale}
-              label={(s) => t(s === "linear" ? "scaleMs" : "scaleNote")}
-              onChange={(s) => {
-                setChartScale(s);
-                chartScaleRef.current = s;
-                updateConfig("display", { chartScale: s });
-              }}
-              buttonClassName="flex-none px-2 text-[10px] whitespace-nowrap"
-            />
+            <div className="flex items-center gap-2">
+              {/* 縦軸の上限。間隔(ms) 表示のときだけ意味がある (Constant は自動拡大) */}
+              {chartScale === "linear" && appMode !== "constant" && (
+                <Select
+                  value={String(chartMaxMs)}
+                  onValueChange={(v) => {
+                    const ms = CHART_MAX_MS_OPTIONS.find(o => o === Number(v));
+                    if (ms === undefined) return;
+                    setChartMaxMs(ms);
+                    chartMaxMsRef.current = ms;
+                    updateConfig("display", { chartMaxMs: ms });
+                  }}
+                >
+                  <SelectTrigger className="h-6 w-auto gap-1 px-2 text-xs" aria-label={t("axisMaxLabel")}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {CHART_MAX_MS_OPTIONS.map(ms => (
+                      <SelectItem key={ms} value={String(ms)} className="text-xs">{t("axisMax", { ms })}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+              {/* バーが端まで来たあとの見せ方: 最新を追ってスクロール / 細くして全部表示 */}
+              <Segmented<ChartOverflow>
+                options={CHART_OVERFLOWS}
+                value={chartOverflow}
+                label={(o) => t(o === "scroll" ? "overflowScroll" : "overflowFit")}
+                onChange={(o) => {
+                  setChartOverflow(o);
+                  chartOverflowRef.current = o;
+                  setChartTooltip(null);
+                  updateConfig("display", { chartOverflow: o });
+                }}
+                buttonClassName="flex-none px-2 whitespace-nowrap"
+              />
+              {/* Y軸の読み方: 間隔 (ms。標準) / 刻み (何分相当か) */}
+              <Segmented<ChartScale>
+                options={CHART_SCALES}
+                value={chartScale}
+                label={(s) => t(s === "linear" ? "scaleMs" : "scaleNote")}
+                onChange={(s) => {
+                  setChartScale(s);
+                  chartScaleRef.current = s;
+                  updateConfig("display", { chartScale: s });
+                }}
+                buttonClassName="flex-none px-2 whitespace-nowrap"
+              />
+            </div>
           </div>
         </CardHeader>
         <CardContent className="px-3 pb-3">
@@ -2336,7 +2413,7 @@ export default function App() {
                   const x = e.clientX - rect.left;
                   const intervals = intervalHistoryRef.current;
                   if (intervals.length === 0) return;
-                  const barW = CHART_BAR_W;
+                  const barW = chartBarWRef.current;
                   const barIdx = Math.floor((x - CHART_PAD_L) / barW);
                   if (barIdx >= 0 && barIdx < intervals.length) {
                     const entry = intervals[barIdx];
