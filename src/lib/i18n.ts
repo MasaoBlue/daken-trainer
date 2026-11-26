@@ -30,7 +30,7 @@ const ja = {
   tweetKey: "{dur}で{n}回キーを叩いたよ！",
   tweetScr: "{dur}で{n}回スクラッチしたよ！",
 
-  note: "音符",
+  note: "刻み",
   count: "枚数",
   level: "判定",
   goalPrefix: "BPM{bpm} の {div}分（{ms}ms）で",
@@ -59,8 +59,8 @@ const ja = {
   infoInterval: "間隔",
   infoAvg: "平均間隔",
   inputSpeed: "入力速度",
-  scaleMs: "間隔 (ms)",
-  scaleNote: "音符",
+  scaleMs: "間隔(ms)",
+  scaleNote: "刻み(n分)",
 
   bindHint: "左クリック: 割り当て  右クリック: クリア",
   bindHelp: "左クリック: 入力待ち  |  右クリック: 割り当てクリア",
@@ -94,7 +94,7 @@ const en: Record<TextKey, string> = {
   tweetKey: "{n} key presses in {dur}!",
   tweetScr: "{n} scratches in {dur}!",
 
-  note: "Note",
+  note: "Note value",
   count: "Count",
   level: "Level",
   goalPrefix: "Hold 1/{div} notes at {bpm} BPM ({ms} ms)",
@@ -124,7 +124,7 @@ const en: Record<TextKey, string> = {
   infoAvg: "Average",
   inputSpeed: "Input Speed",
   scaleMs: "Interval (ms)",
-  scaleNote: "Note",
+  scaleNote: "Note value (1/n)",
 
   bindHint: "Left click: assign  Right click: clear",
   bindHelp: "Left click: wait for input  |  Right click: clear binding",

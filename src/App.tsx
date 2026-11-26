@@ -1815,8 +1815,8 @@ export default function App() {
                     on ? "border-primary bg-primary/15" : "border-border hover:bg-muted",
                   )}
                 >
-                  <span className={cn("text-[13px] font-bold", on ? "text-white" : "text-muted-foreground")}>{m.name}</span>
-                  <span className={cn("text-[10px] leading-snug", on ? "text-zinc-300" : "text-muted-foreground")}>{t(m.desc)}</span>
+                  <span className={cn("text-sm font-bold", on ? "text-white" : "text-muted-foreground")}>{m.name}</span>
+                  <span className={cn("text-xs leading-snug", on ? "text-zinc-200" : "text-muted-foreground")}>{t(m.desc)}</span>
                 </button>
               );
             })}
