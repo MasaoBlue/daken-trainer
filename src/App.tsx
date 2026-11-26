@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
@@ -20,14 +20,19 @@ import type {
   InputEvent, Binding, KeyConfig, Channel, LaneDef,
   GridMode, ScrInfo, IntervalEntry, ChallengeState,
   AppConfig, AppMode, AppRecords, ChallengeRecord, DrillResult, RapidPressResult, ConstantResult,
+  ConstantNoteDiv, ConstantSettings,
 } from "./types";
 import {
   CANVAS_H, HEADER_H, AXIS_TIMEOUT, SCR_INPUT_DEDUP_MS, SCR_RESET_MS, SPAN_RETAIN,
   CHART_BAR_W, CHART_W, CHART_H, CHART_PAD_L, GREEN_NUM_DEFAULT,
   LANE_DEFS, KEY_DEFS, laneAccentColor,
+  CONSTANT_DEFAULTS, normalizeConstantSettings, CHALLENGE_DURATIONS, CHALLENGE_DURATION_DEFAULT,
 } from "./constants";
-import { nearestNoteDivision, noteColor } from "./lib/noteUtils";
+import { nearestNoteDiv, noteColor } from "./lib/noteUtils";
 import { readConfig, writeConfig } from "./lib/storage";
+import { detectLang, makeT, type Lang, type TextKey } from "./lib/i18n";
+import { cn } from "@/lib/utils";
+import { Segmented } from "@/components/ui/segmented";
 import DrillMode from "./components/DrillMode";
 import ConstantMode from "./components/ConstantMode";
 
@@ -265,13 +270,28 @@ function drawTimeline(
   }
 }
 
+// ---- モード定義 -------------------------------------------------------------
+
+// モード選択に並べるモード (名前は固有名詞として常に英語、説明は言語設定に従う)
+const MODE_DEFS: ReadonlyArray<{ id: AppMode; name: string; desc: TextKey }> = [
+  { id: "free", name: "Free", desc: "modeFree" },
+  { id: "challenge", name: "Challenge", desc: "modeChallenge" },
+  { id: "constant", name: "Constant", desc: "modeConstant" },
+];
+
+// 棒グラフの Y軸スケール。画面上は「何を読む軸か」で表記する。
+// - linear (標準): 間隔を ms で読む。速いか遅いかを見る。Constant では目標間隔のまわりを拡大
+// - log: BPM に対する音符 (4分〜32分) の位置で読む。何分相当かを見る
+type ChartScale = "linear" | "log";
+const CHART_SCALES: ReadonlyArray<ChartScale> = ["linear", "log"];
+
 // ---- 棒グラフ Canvas 描画 ---------------------------------------------------
 
 // Constant モードのみ target+許容ライン情報を返す
 function computeConstantInfo(
   appMode: "free" | "challenge" | "drill" | "constant",
   bpm: number,
-  constantNoteDiv: 8 | 12 | 16 | 24 | 32,
+  constantNoteDiv: ConstantNoteDiv,
   thresholdRatio: number,
 ): { targetMs: number; lowerMs: number; upperMs: number } | null {
   if (appMode !== "constant" || bpm <= 0) return null;
@@ -705,10 +725,17 @@ export default function App() {
   const [chartTooltip, setChartTooltip] = useState<{ x: number; y: number; entry: IntervalEntry; idx: number } | null>(null);
 
   // チャレンジモード
+  // idle: Challenge モード以外 / ready: 入力待ち / running / done: 結果表示
   const [challengeState, setChallengeState] = useState<ChallengeState>("idle");
   const challengeStateRef = useRef<ChallengeState>("idle");
-  const [challengeDuration, setChallengeDuration] = useState(30);
-  const challengeDurationRef = useRef(30);
+  const [challengeDuration, setChallengeDuration] = useState<number>(CHALLENGE_DURATION_DEFAULT);
+  const challengeDurationRef = useRef<number>(CHALLENGE_DURATION_DEFAULT);
+  // done 中、次の入力で新しい run を始めてよいか。
+  // 終了直後は回し続けていても結果を残し (false)、一度手を止めると true になる。
+  const [challengeArmed, setChallengeArmed] = useState(true);
+  const challengeArmedRef = useRef(true);
+  // 全レーン共通の直近入力時刻 (手を止めたかどうかの判定用)
+  const lastInputEventRef = useRef<number>(-Infinity);
   const challengeStartRef = useRef(0);
   const challengeScrCountRef = useRef(0);
   const [challengeScrCount, setChallengeScrCount] = useState(0);
@@ -719,7 +746,7 @@ export default function App() {
   const challengeEndRef = useRef(0);       // チャレンジ終了時刻(nowMs)
   const [challengeResult, setChallengeResult] = useState<{
     count: number; duration: number; avgMs: number | null;
-    noteDivision: string | null;
+    noteDivision: number | null;
   } | null>(null);
 
   // キーコンフィグ (config 読み込みまでは空、async useEffect で上書き)
@@ -732,9 +759,13 @@ export default function App() {
   // PHOENIX WAN モード (axis 判定方式の切り替え)
   const [phoenixWan, setPhoenixWan] = useState(false);
 
-  // チャートスケール (log / linear)
-  const [chartScale, setChartScale] = useState<"log" | "linear">("linear");
-  const chartScaleRef = useRef<"log" | "linear">("linear");
+  // チャートスケール (linear = ms / log = 音符)
+  const [chartScale, setChartScale] = useState<ChartScale>("linear");
+  const chartScaleRef = useRef<ChartScale>("linear");
+
+  // 表示言語 (config 読み込みまではロケールから決めた値)
+  const [lang, setLang] = useState<Lang>(detectLang);
+  const t = useMemo(() => makeT(lang), [lang]);
 
   // ---- graphLane: グラフ・Input Info カードで表示するレーン ----
   // "SCR" または "KEY1"〜"KEY7"。SCR はリアルタイムでクラップ/スパン処理を続け
@@ -755,12 +786,11 @@ export default function App() {
   const appModeRef = useRef<AppMode>("free");
   useEffect(() => { appModeRef.current = appMode; }, [appMode]);
 
-  // Constant モードの選択中音符 (Y軸 range 計算用、ConstantMode からコールバックで受け取る)
-  const constantNoteDivRef = useRef<8 | 12 | 16 | 24 | 32>(16);
-
-  // Constant モードの許容比率 (0.10〜0.50)
-  const [constantThresholdRatio, setConstantThresholdRatio] = useState<number>(0.30);
-  const constantThresholdRatioRef = useRef<number>(0.30);
+  // Constant モードの設定 (音符 / 許容比率 / 目標枚数)。
+  // 描画ループ (Y軸 range・許容ライン) からも参照するので、音符と許容比率は ref にも持つ。
+  const [constantSettings, setConstantSettings] = useState<ConstantSettings>(CONSTANT_DEFAULTS);
+  const constantNoteDivRef = useRef<ConstantNoteDiv>(CONSTANT_DEFAULTS.noteDiv);
+  const constantThresholdRatioRef = useRef<number>(CONSTANT_DEFAULTS.thresholdRatio);
 
   // チャレンジモード: 入力種別自動判別（"scr" | "key" | null=未確定）
   type ChallengeInputType = "scr" | "key" | null;
@@ -771,6 +801,29 @@ export default function App() {
   const [challengeKeyCount, setChallengeKeyCount] = useState(0);
   const [_challengeKeyLabel, setChallengeKeyLabel] = useState("");
   const challengeKeyLabelRef = useRef("");
+
+  // Challenge を指定の状態に戻す (カウント・結果・入力種別を全てクリア)
+  const resetChallenge = useCallback((state: "idle" | "ready") => {
+    challengeStateRef.current = state;
+    setChallengeState(state);
+    challengeScrCountRef.current = 0;
+    setChallengeScrCount(0);
+    challengeKeyCountRef.current = 0;
+    setChallengeKeyCount(0);
+    challengeInputTypeRef.current = null;
+    setChallengeInputType(null);
+    challengeKeyLabelRef.current = "";
+    setChallengeKeyLabel("");
+    setChallengeResult(null);
+    challengeArmedRef.current = true;
+    setChallengeArmed(true);
+  }, []);
+
+  // Challenge モードに入った時点で「入力で開始」の状態にする (Start 操作は無い)。
+  // 他モードでは idle にして、入力で Challenge が動かないようにする。
+  useEffect(() => {
+    resetChallenge(appMode === "challenge" ? "ready" : "idle");
+  }, [appMode, resetChallenge]);
 
   // ---- 設定の永続化 (記録は一旦無効化) ----
   const [_appConfig, setAppConfig] = useState<AppConfig | null>(null);
@@ -817,15 +870,28 @@ export default function App() {
         setClapOn(config.scratch.clapOn);
         setPhoenixWan(config.input.phoenixWan);
         invoke("set_phoenix_wan_mode", { enabled: config.input.phoenixWan }).catch(console.error);
-        chartScaleRef.current = config.display.chartScale;
-        setChartScale(config.display.chartScale);
+        if (config.display.chartScale === "log" || config.display.chartScale === "linear") {
+          chartScaleRef.current = config.display.chartScale;
+          setChartScale(config.display.chartScale);
+        }
+        // 旧 config.json には language が無いので、その場合はロケールから決めた値のまま
+        if (config.display.language === "ja" || config.display.language === "en") {
+          setLang(config.display.language);
+        }
         scrResetMsBaseRef.current = config.scratch.resetMs;
         setScrResetMsBase(config.scratch.resetMs);
         scrResetMsRef.current = config.scratch.resetMs;
         // Drill は一旦非表示にしているため drill 保存値は free に戻す
         setAppMode(config.modes.current === "drill" ? "free" : config.modes.current);
-        setConstantThresholdRatio(config.modes.constant.thresholdRatio);
-        constantThresholdRatioRef.current = config.modes.constant.thresholdRatio;
+        const cs = normalizeConstantSettings(config.modes.constant);
+        setConstantSettings(cs);
+        constantNoteDivRef.current = cs.noteDiv;
+        constantThresholdRatioRef.current = cs.thresholdRatio;
+        const savedDur = CHALLENGE_DURATIONS.find(d => d === config.modes.challenge?.duration);
+        if (savedDur !== undefined) {
+          challengeDurationRef.current = savedDur;
+          setChallengeDuration(savedDur);
+        }
         if (config.tempo.metronome.on && !audioCtxRef.current) {
           audioCtxRef.current = new AudioContext();
           if (audioCtxRef.current.state === "suspended") audioCtxRef.current.resume();
@@ -916,14 +982,24 @@ export default function App() {
     scrResetMsRef.current = ms ?? scrResetMsBaseRef.current;
   }, []);
 
-  // scale / bpm / appMode / しきい値 が変わったら Y軸ラベル overlay を再描画
+  // scale / bpm / appMode / Constant 設定 が変わったら Y軸ラベル overlay を再描画
   useEffect(() => {
     if (axisCtxRef.current) {
-      const ci = computeConstantInfo(appMode, bpm, constantNoteDivRef.current, constantThresholdRatio);
+      const ci = computeConstantInfo(appMode, bpm, constantSettings.noteDiv, constantSettings.thresholdRatio);
       const linRange = computeLinRange(ci, scrResetMsBase);
       drawYAxisLabels(axisCtxRef.current, CHART_H, bpm, chartScale, linRange, ci);
     }
-  }, [chartScale, bpm, appMode, scrResetMsBase, constantThresholdRatio]);
+  }, [chartScale, bpm, appMode, scrResetMsBase, constantSettings]);
+
+  // Constant の設定変更: state / 描画用 ref / config.json をまとめて更新
+  const handleConstantSettingsChange = useCallback((s: ConstantSettings) => {
+    setConstantSettings(s);
+    constantNoteDivRef.current = s.noteDiv;
+    constantThresholdRatioRef.current = s.thresholdRatio;
+    updateConfig("modes", {
+      constant: { thresholdRatio: s.thresholdRatio, noteDivision: s.noteDiv, targetCount: s.targetCount },
+    });
+  }, [updateConfig]);
 
   const onScratchReset = useCallback((cb: (finalCount: number, firstDir: number) => void) => {
     scratchResetCallbacks.current.add(cb);
@@ -1041,6 +1117,12 @@ export default function App() {
       const resolved = resolveChannel(keyConfigRef.current, ev);
       if (resolved === null) return;
 
+      // Challenge: 結果表示中 (done) でも、一度手を止めたあとの入力なら新しい run を始める。
+      // ready に戻すだけで、running への遷移は直後の ready 判定に任せる。
+      const rearmChallenge = () => {
+        if (challengeStateRef.current === "done" && challengeArmedRef.current) resetChallenge("ready");
+      };
+
       // graphLane 入力処理 (任意レーン汎用、Input Info / 棒グラフ / Constant
       // モード用 callback を更新)。laneId が現 graphLane と一致した入力でのみ
       // 状態更新を行う。
@@ -1074,9 +1156,9 @@ export default function App() {
         let intervalMs: number | null = null;
         let estimatedBpm: number | null = null;
         let offsetMs: number | null = null;
-        let noteDivision: string | null = null;
+        let noteDivision: number | null = null;
         let avgIntervalMs: number | null = null;
-        let avgNoteDivision: string | null = null;
+        let avgNoteDivision: number | null = null;
 
         if (graphLaneCountRef.current >= 2 && prevInputTime !== null && isFinite(prevInputTime)) {
           intervalMs = Math.floor(nowJs - prevInputTime);
@@ -1120,9 +1202,9 @@ export default function App() {
               const raw = beatPhase <= beatMs / 2 ? beatPhase : beatPhase - beatMs;
               offsetMs = raw >= 0 ? Math.floor(raw) : -Math.floor(-raw);
             }
-            noteDivision = nearestNoteDivision(intervalMs, bpmVal);
+            noteDivision = nearestNoteDiv(intervalMs, bpmVal);
             if (avgIntervalMs !== null) {
-              avgNoteDivision = nearestNoteDivision(avgIntervalMs, bpmVal);
+              avgNoteDivision = nearestNoteDiv(avgIntervalMs, bpmVal);
             }
           }
         }
@@ -1145,6 +1227,8 @@ export default function App() {
         const gap = nowJs - scrLastEventTimeRef.current;
         const isNewInput = (dir !== scrLastDirRef.current) || (gap >= SCR_INPUT_DEDUP_MS);
         scrLastEventTimeRef.current = nowJs;
+        // 継続イベントも「手は止まっていない」扱いにする
+        lastInputEventRef.current = nowJs;
         if (!isNewInput) return;
 
         scrLastDirRef.current = dir;
@@ -1182,6 +1266,7 @@ export default function App() {
         scrPrevDirTimeRef.current = nowJs;
 
         // === Challenge モード: 最初の SCR 入力なら scr challenge へ遷移 ===
+        rearmChallenge();
         if (challengeStateRef.current === "ready") {
           challengeInputTypeRef.current = "scr";
           setChallengeInputType("scr");
@@ -1191,6 +1276,8 @@ export default function App() {
           challengeScrCountRef.current = 1;
           setChallengeScrCount(1);
           challengeIntervalsRef.current = [];
+          // グラフはこの run の分だけを表示する (前の run の棒を残さない)
+          intervalHistoryRef.current = [];
           switchGraphLane("SCR");
           challengeBarStartIdx.current = intervalHistoryRef.current.length;
         } else if (challengeStateRef.current === "running" && challengeInputTypeRef.current === "scr") {
@@ -1225,7 +1312,9 @@ export default function App() {
         if (resolved.laneId.startsWith("KEY")) {
           dailyKeyPressCountRef.current += 1;
           for (const cb of keyDownCallbacks.current) cb(resolved.laneId);
+          lastInputEventRef.current = nowJs;
           // チャレンジモード: 最初の入力がキー → 連打チャレンジ
+          rearmChallenge();
           if (challengeStateRef.current === "ready") {
             challengeInputTypeRef.current = "key";
             setChallengeInputType("key");
@@ -1236,6 +1325,8 @@ export default function App() {
             setChallengeKeyCount(1);
             setChallengeKeyLabel(resolved.laneId);
             challengeKeyLabelRef.current = resolved.laneId;
+            challengeIntervalsRef.current = [];
+            intervalHistoryRef.current = [];
             // graphLane を検出されたキーへ自動切替し、bar range 開始位置を記録
             switchGraphLane(resolved.laneId);
             challengeBarStartIdx.current = intervalHistoryRef.current.length;
@@ -1508,8 +1599,11 @@ export default function App() {
             ? Math.round(intervals.reduce((s, e) => s + e.ms, 0) / intervals.length)
             : null;
           const nd = avgMs !== null && bpmRef.current > 0
-            ? nearestNoteDivision(avgMs, bpmRef.current) : null;
+            ? nearestNoteDiv(avgMs, bpmRef.current) : null;
           const dur = challengeDurationRef.current;
+          // 回し続けている間は結果を残す。手を止めたら下の判定で armed になる
+          challengeArmedRef.current = false;
+          setChallengeArmed(false);
           if (challengeInputTypeRef.current === "key") {
             // 連打チャレンジ完了
             const cnt = challengeKeyCountRef.current;
@@ -1531,13 +1625,20 @@ export default function App() {
               scratchCount: cnt,
               avgIntervalMs: avgMs,
               bpm: bpmRef.current,
-              noteDivision: nd,
+              noteDivision: nd !== null ? `${nd}分相当` : null,
             };
             handleChallengeComplete(record);
           }
         } else {
           setChallengeTimeLeft(remaining);
         }
+      } else if (
+        challengeStateRef.current === "done" && !challengeArmedRef.current
+        && nowMs - lastInputEventRef.current > scrResetMsBaseRef.current
+      ) {
+        // 結果表示中に手が止まった → 次の入力で再挑戦できる
+        challengeArmedRef.current = true;
+        setChallengeArmed(true);
       }
       rafRef.current = requestAnimationFrame(loop);
     };
@@ -1655,7 +1756,7 @@ export default function App() {
           disabled={mode === "live" || mode === "playing"}
           className="h-7 text-xs"
         >
-          <Play className="w-3 h-3" /> ここから再生
+          <Play className="w-3 h-3" /> {t("playFromHere")}
         </Button>
         <Button
           size="sm"
@@ -1664,44 +1765,74 @@ export default function App() {
           disabled={mode === "live"}
           className="h-7 text-xs"
         >
-          <ChevronsRight className="w-3 h-3" /> ライブに戻る
+          <ChevronsRight className="w-3 h-3" /> {t("backToLive")}
         </Button>
+        {/* 表示言語 (選択肢は各言語の自称で固定) */}
+        <Segmented<Lang>
+          options={["ja", "en"]}
+          value={lang}
+          label={(l) => l === "ja" ? "日本語" : "English"}
+          onChange={(l) => {
+            setLang(l);
+            updateConfig("display", { language: l });
+          }}
+          className="ml-4"
+          buttonClassName="h-7 px-2 text-xs"
+        />
         <Button
           size="sm"
           variant="outline"
           onClick={() => setShowConfig(true)}
-          className="h-7 text-xs ml-auto"
+          className="h-7 text-xs"
         >
-          <Settings className="w-3 h-3" /> Key Config
+          <Settings className="w-3 h-3" /> {t("keyConfig")}
         </Button>
       </div>
 
       {/* メイン行: モード別パネル + canvas + スライダー + 設定パネル */}
       <div className="flex items-start gap-2 overflow-x-auto">
 
-        {/* 左カラム: モード選択ドロップダウン + モード固有カード */}
+        {/* 左カラム: モード選択 + モード固有カード */}
         <div className="flex flex-col gap-2 shrink-0 w-[160px]">
-          {/* p-1.5: focus ring (4px outside) が overflow-x-auto 親でクリップされないように上下左右余白を確保 */}
-          <div className="flex items-center gap-2 p-1.5">
-            <Label className="text-xs text-muted-foreground shrink-0">Mode</Label>
-            <Select
-              value={appMode}
-              onValueChange={(v) => {
-                const m = v as AppMode;
-                setAppMode(m);
-                updateConfig("modes", { current: m });
-              }}
-            >
-              <SelectTrigger className="h-8 text-xs flex-1">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="free" className="text-xs">Free</SelectItem>
-                <SelectItem value="challenge" className="text-xs">Challenge</SelectItem>
-                <SelectItem value="constant" className="text-xs">Constant</SelectItem>
-              </SelectContent>
-            </Select>
+          {/* モード選択: 全モードを常に表示し、何をするモードかを 1 行で添える。
+              選んだ時点でそのモードは「入力で開始」の状態になる (Start 操作は無い)。 */}
+          <div className="flex flex-col gap-1">
+            {MODE_DEFS.map(m => {
+              const on = appMode === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  aria-pressed={on}
+                  onClick={() => {
+                    if (on) return;
+                    setAppMode(m.id);
+                    updateConfig("modes", { current: m.id });
+                  }}
+                  className={cn(
+                    "text-left px-2 py-1.5 rounded-md border flex flex-col gap-px transition-colors",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                    on ? "border-primary bg-primary/15" : "border-border hover:bg-muted",
+                  )}
+                >
+                  <span className={cn("text-[13px] font-bold", on ? "text-white" : "text-muted-foreground")}>{m.name}</span>
+                  <span className={cn("text-[10px] leading-snug", on ? "text-zinc-300" : "text-muted-foreground")}>{t(m.desc)}</span>
+                </button>
+              );
+            })}
           </div>
+
+        {/* Free モード: 設定は無いので、どこを見ればよいかだけ案内する */}
+        {appMode === "free" && (
+          <Card className="h-fit shrink-0 w-[160px]">
+            <CardHeader className="pb-2 pt-3 px-3">
+              <CardTitle className="text-xs text-muted-foreground">Free</CardTitle>
+            </CardHeader>
+            <CardContent className="px-3 pb-3">
+              <p className="text-[11px] leading-relaxed text-muted-foreground">{t("freeHint")}</p>
+            </CardContent>
+          </Card>
+        )}
 
         {/* チャレンジモード */}
         {appMode === "challenge" && (
@@ -1714,29 +1845,21 @@ export default function App() {
             <CardTitle className="text-xs text-muted-foreground">Challenge</CardTitle>
           </CardHeader>
           <CardContent className="px-3 pb-3 flex flex-col gap-2 items-center">
-            {/* 時間選択ボタン */}
+            {/* 時間選択ボタン: 選択中の時間は常に強調。選び直すと「入力で開始」に戻る */}
+            <span className="text-[10px] text-muted-foreground self-start">{t("time")}</span>
             <div className="grid grid-cols-3 gap-1 w-full">
-              {([1, 5, 10, 20, 30, 60] as const).map(d => (
+              {CHALLENGE_DURATIONS.map(d => (
                 <Button
                   key={d}
                   size="sm"
-                  variant={challengeState !== "idle" && challengeDuration === d && challengeState !== "done" ? "default" : "outline"}
-                  className={`text-xs px-1 h-7 ${challengeState === "done" && challengeDuration === d ? "border-primary text-primary" : ""}`}
+                  variant={challengeDuration === d ? "default" : "outline"}
+                  className="text-xs px-1 h-7"
                   disabled={challengeState === "running"}
                   onClick={() => {
                     setChallengeDuration(d);
                     challengeDurationRef.current = d;
-                    challengeStateRef.current = "ready";
-                    setChallengeState("ready");
-                    challengeScrCountRef.current = 0;
-                    setChallengeScrCount(0);
-                    challengeKeyCountRef.current = 0;
-                    setChallengeKeyCount(0);
-                    challengeInputTypeRef.current = null;
-                    setChallengeInputType(null);
-                    setChallengeKeyLabel("");
-                    challengeKeyLabelRef.current = "";
-                    setChallengeResult(null);
+                    updateConfig("modes", { challenge: { duration: d } });
+                    resetChallenge("ready");
                   }}
                 >
                   {d === 60 ? "1m" : `${d}s`}
@@ -1764,7 +1887,7 @@ export default function App() {
             {/* カウント表示（SCR/KEY自動判別） */}
             <div className="text-center w-full">
               <span className="text-[10px] text-muted-foreground">
-                {challengeInputType === "key" ? "Presses" : "Scratches"}
+                {t(challengeInputType === "key" ? "presses" : "scratches")}
               </span>
               <div className={`font-mono text-3xl font-bold tabular-nums ${
                 challengeState === "running"
@@ -1781,42 +1904,14 @@ export default function App() {
               </div>
             </div>
 
-            {/* READY: スクラッチで開始プロンプト */}
-            {challengeState === "ready" && (
-              <>
-                <span className="text-xs text-muted-foreground animate-pulse">
-                  入力で開始
-                </span>
-                <Button
-                  size="sm" variant="ghost"
-                  className="text-xs"
-                  onClick={() => {
-                    challengeStateRef.current = "idle";
-                    setChallengeState("idle");
-                  }}
-                >
-                  キャンセル
-                </Button>
-              </>
-            )}
-
-            {/* RUNNING: リセットボタン */}
+            {/* RUNNING: リセットボタン (入力待ちに戻る) */}
             {challengeState === "running" && (
               <Button
                 size="sm" variant="ghost"
                 className="text-xs"
-                onClick={() => {
-                  challengeStateRef.current = "idle";
-                  setChallengeState("idle");
-                  challengeScrCountRef.current = 0;
-                  setChallengeScrCount(0);
-                  challengeKeyCountRef.current = 0;
-                  setChallengeKeyCount(0);
-                  challengeInputTypeRef.current = null;
-                  setChallengeInputType(null);
-                }}
+                onClick={() => resetChallenge("ready")}
               >
-                リセット
+                {t("reset")}
               </Button>
             )}
 
@@ -1826,17 +1921,17 @@ export default function App() {
                 <div className="text-base font-bold text-green-400">FINISH!</div>
                 {challengeInputType === "key" ? (
                   <span className="text-xs text-zinc-400">
-                    {(challengeResult.count / challengeResult.duration).toFixed(1)} 回/秒
+                    {t("perSec", { v: (challengeResult.count / challengeResult.duration).toFixed(1) })}
                   </span>
                 ) : (
                   challengeResult.avgMs !== null && (
                     <div className="flex flex-col gap-0">
                       <span className="text-xs text-zinc-400">
-                        Avg: {challengeResult.avgMs}ms
+                        {t("avg", { ms: challengeResult.avgMs })}
                       </span>
-                      {challengeResult.noteDivision && (
+                      {challengeResult.noteDivision !== null && (
                         <span className="text-xs text-zinc-500">
-                          (BPM{bpm} {challengeResult.noteDivision})
+                          (BPM{bpm} {t("noteApprox", { d: challengeResult.noteDivision })})
                         </span>
                       )}
                     </div>
@@ -1845,12 +1940,13 @@ export default function App() {
                 <a
                   href={`https://twitter.com/intent/tweet?text=${encodeURIComponent(
                     challengeInputType === "key"
-                      ? `${challengeResult.duration === 60 ? "1m" : `${challengeResult.duration}s`}で${challengeResult.count}回キーを叩いたよ！`
-                        + `\n${(challengeResult.count / challengeResult.duration).toFixed(1)} 回/秒`
+                      ? t("tweetKey", { dur: challengeResult.duration === 60 ? "1m" : `${challengeResult.duration}s`, n: challengeResult.count })
+                        + `\n${t("perSec", { v: (challengeResult.count / challengeResult.duration).toFixed(1) })}`
                         + "\n#daken_trainer"
-                      : `${challengeResult.duration === 60 ? "1m" : `${challengeResult.duration}s`}で${challengeResult.count}回スクラッチしたよ！`
+                      : t("tweetScr", { dur: challengeResult.duration === 60 ? "1m" : `${challengeResult.duration}s`, n: challengeResult.count })
                         + (challengeResult.avgMs !== null
-                          ? `\nAvg: ${challengeResult.avgMs}ms` + (challengeResult.noteDivision ? ` (BPM${bpm} ${challengeResult.noteDivision})` : "")
+                          ? `\n${t("avg", { ms: challengeResult.avgMs })}`
+                            + (challengeResult.noteDivision !== null ? ` (BPM${bpm} ${t("noteApprox", { d: challengeResult.noteDivision })})` : "")
                           : "")
                         + "\n#daken_trainer"
                   )}`}
@@ -1862,6 +1958,16 @@ export default function App() {
                 </a>
               </div>
             )}
+
+            {/* 次に何をすればよいか (Constant と同じ規則) */}
+            {challengeState === "ready" && (
+              <span className="text-xs animate-pulse">{t("promptStart")}</span>
+            )}
+            {challengeState === "done" && (challengeArmed ? (
+              <span className="text-xs animate-pulse">{t("promptRetry")}</span>
+            ) : (
+              <span className="text-[10px] text-muted-foreground">{t("promptKeep")}</span>
+            ))}
           </CardContent>
         </Card>
         )}
@@ -1889,27 +1995,10 @@ export default function App() {
             switchGraphLane={switchGraphLane}
             setScrResetMs={setScrResetMs}
             onComplete={handleConstantComplete}
-            onNoteDivChange={(d) => {
-              constantNoteDivRef.current = d;
-              if (axisCtxRef.current) {
-                const ci = computeConstantInfo(appModeRef.current, bpmRef.current, d, constantThresholdRatioRef.current);
-                const linRange = computeLinRange(ci, scrResetMsBaseRef.current);
-                drawYAxisLabels(axisCtxRef.current, CHART_H, bpmRef.current, chartScaleRef.current, linRange, ci);
-              }
-            }}
-            initialThresholdRatio={constantThresholdRatio}
-            onThresholdRatioChange={(r) => {
-              constantThresholdRatioRef.current = r;
-              setConstantThresholdRatio(r);
-              updateConfig("modes", { constant: { thresholdRatio: r } });
-              // overlay (上下限ライン位置が変わる) を再描画
-              if (axisCtxRef.current) {
-                const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, r);
-                const linRange = computeLinRange(ci, scrResetMsBaseRef.current);
-                drawYAxisLabels(axisCtxRef.current, CHART_H, bpmRef.current, chartScaleRef.current, linRange, ci);
-              }
-            }}
+            settings={constantSettings}
+            onSettingsChange={handleConstantSettingsChange}
             bpm={bpm}
+            t={t}
           />
         )}
 
@@ -1939,7 +2028,7 @@ export default function App() {
         <div className="flex flex-col gap-2 shrink-0 min-w-[180px]">
         <Card className="h-fit">
           <CardHeader className="pb-2 pt-3 px-3">
-            <CardTitle className="text-xs text-muted-foreground">設定</CardTitle>
+            <CardTitle className="text-xs text-muted-foreground">{t("settings")}</CardTitle>
           </CardHeader>
           <CardContent className="px-3 pb-3 flex flex-col gap-2">
             {/* 1P / 2P */}
@@ -1962,7 +2051,7 @@ export default function App() {
 
             {/* 緑数字 */}
             <div className="flex items-center justify-between border-t border-border pt-2">
-              <span className="text-xs text-muted-foreground">緑数字</span>
+              <span className="text-xs text-muted-foreground">{t("greenNum")}</span>
               <input
                 type="number"
                 min={100} max={3000}
@@ -1987,7 +2076,7 @@ export default function App() {
             </div>
 
             <div className="border-t border-border pt-2">
-              <span className="text-xs text-muted-foreground">グリッド</span>
+              <span className="text-xs text-muted-foreground">{t("grid")}</span>
             </div>
             <RadioGroup
               value={gridMode}
@@ -2002,7 +2091,7 @@ export default function App() {
                 <div key={m} className="flex items-center gap-2">
                   <RadioGroupItem value={m} id={`grid-${m}`} />
                   <Label htmlFor={`grid-${m}`} className="text-xs cursor-pointer">
-                    {m === "time" ? "時間" : m === "bpm" ? "BPM" : "Scratch基点"}
+                    {m === "time" ? t("gridTime") : m === "bpm" ? "BPM" : t("gridScr")}
                   </Label>
                 </div>
               ))}
@@ -2011,7 +2100,7 @@ export default function App() {
             {/* 補助線間隔 (BPM/Scratch基点 モード時のみ意味あり) */}
             {(gridMode === "bpm" || gridMode === "scr") && (
               <div className="flex items-center justify-between">
-                <span className="text-xs text-muted-foreground">補助線</span>
+                <span className="text-xs text-muted-foreground">{t("gridSub")}</span>
                 <Select
                   value={String(gridSub)}
                   onValueChange={(v) => {
@@ -2026,7 +2115,7 @@ export default function App() {
                   </SelectTrigger>
                   <SelectContent>
                     {([4, 8, 16] as const).map(d => (
-                      <SelectItem key={d} value={String(d)} className="text-xs">{d}分</SelectItem>
+                      <SelectItem key={d} value={String(d)} className="text-xs">{t("noteOpt", { d })}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
@@ -2073,13 +2162,13 @@ export default function App() {
                 }}
               />
               <Label htmlFor="clap-on" className="text-xs cursor-pointer">
-                クラップ音 {clapOn ? "ON" : "OFF"}
+                {t("clap")} {clapOn ? "ON" : "OFF"}
               </Label>
             </div>
 
             {/* メトロノーム */}
             <div className="flex flex-col gap-2 border-t border-border pt-2">
-              <span className="text-xs text-muted-foreground">メトロノーム</span>
+              <span className="text-xs text-muted-foreground">{t("metronome")}</span>
               <div className="flex items-center gap-2">
                 <Checkbox
                   id="metro-on"
@@ -2110,12 +2199,12 @@ export default function App() {
                 {([4, 8] as const).map(d => (
                   <div key={d} className="flex items-center gap-1">
                     <RadioGroupItem value={String(d)} id={`metro-${d}`} />
-                    <Label htmlFor={`metro-${d}`} className="text-xs cursor-pointer">{d}分</Label>
+                    <Label htmlFor={`metro-${d}`} className="text-xs cursor-pointer">{t("noteOpt", { d })}</Label>
                   </div>
                 ))}
               </RadioGroup>
               <div className="flex items-center justify-between">
-                <span className="text-xs text-muted-foreground">音量</span>
+                <span className="text-xs text-muted-foreground">{t("volume")}</span>
                 <Slider
                   min={0} max={1} step={0.05}
                   value={[metroVol]}
@@ -2130,7 +2219,7 @@ export default function App() {
 
             {/* 最大間隔 (連皿しきい値) */}
             <div className="flex items-center justify-between border-t border-border pt-2">
-              <span className="text-xs text-muted-foreground">最大間隔</span>
+              <span className="text-xs text-muted-foreground">{t("maxGap")}</span>
               <Select
                 value={String(scrResetMsBase)}
                 onValueChange={(v) => {
@@ -2158,27 +2247,27 @@ export default function App() {
         {/* SCR 情報パネル */}
         <Card className="h-fit min-w-24">
           <CardHeader className="pb-2 pt-3 px-3">
-            <CardTitle className="text-xs text-muted-foreground">Input Info</CardTitle>
+            <CardTitle className="text-xs text-muted-foreground">{t("inputInfo")}</CardTitle>
           </CardHeader>
           <CardContent className="px-3 pb-3 flex flex-col gap-2">
             <div className="flex items-center justify-between">
-              <span className="text-[10px] text-muted-foreground">連続枚数</span>
+              <span className="text-[10px] text-muted-foreground">{t("infoCount")}</span>
               <span className={`text-sm font-bold tabular-nums ${inputInfo.count > 0 ? "text-yellow-300" : "text-muted"}`}>
                 {inputInfo.count > 0 ? inputInfo.count : "—"}
               </span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-[10px] text-muted-foreground">間隔</span>
+              <span className="text-[10px] text-muted-foreground">{t("infoInterval")}</span>
               <span className={`text-xs tabular-nums font-mono ${inputActive ? "text-white" : "text-zinc-400"}`}>
                 <span className="inline-block w-12 text-right">{inputInfo.intervalMs !== null ? `${inputInfo.intervalMs}ms` : "—"}</span>
-                <span className="inline-block w-16 text-right">{inputInfo.noteDivision ? `(${inputInfo.noteDivision})` : ""}</span>
+                <span className="inline-block w-16 text-right">{inputInfo.noteDivision !== null ? `(${t("noteApprox", { d: inputInfo.noteDivision })})` : ""}</span>
               </span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-[10px] text-muted-foreground">平均間隔</span>
+              <span className="text-[10px] text-muted-foreground">{t("infoAvg")}</span>
               <span className={`text-xs tabular-nums font-mono ${inputActive ? "text-white" : "text-zinc-400"}`}>
                 <span className="inline-block w-12 text-right">{inputInfo.avgIntervalMs !== null ? `${inputInfo.avgIntervalMs}ms` : "—"}</span>
-                <span className="inline-block w-16 text-right">{inputInfo.avgNoteDivision ? `(${inputInfo.avgNoteDivision})` : ""}</span>
+                <span className="inline-block w-16 text-right">{inputInfo.avgNoteDivision !== null ? `(${t("noteApprox", { d: inputInfo.avgNoteDivision })})` : ""}</span>
               </span>
             </div>
           </CardContent>
@@ -2192,7 +2281,7 @@ export default function App() {
         <CardHeader className="pb-1 pt-3 px-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
-              <CardTitle className="text-xs text-muted-foreground">Input Speed</CardTitle>
+              <CardTitle className="text-xs text-muted-foreground">{t("inputSpeed")}</CardTitle>
               {/* 手動レーン切替 (Free モード時のみ。Challenge/Constant は自動検出) */}
               {appMode === "free" && (
                 <Select
@@ -2211,23 +2300,18 @@ export default function App() {
                 </Select>
               )}
             </div>
-            <div className="flex gap-1">
-              {(["linear", "log"] as const).map(s => (
-                <Button
-                  key={s}
-                  size="sm"
-                  variant={chartScale === s ? "default" : "outline"}
-                  className="text-[10px] h-6 px-2"
-                  onClick={() => {
-                    setChartScale(s);
-                    chartScaleRef.current = s;
-                    updateConfig("display", { chartScale: s });
-                  }}
-                >
-                  {s}
-                </Button>
-              ))}
-            </div>
+            {/* Y軸の読み方: ms (間隔。標準) / 音符 (何分相当か) */}
+            <Segmented<ChartScale>
+              options={CHART_SCALES}
+              value={chartScale}
+              label={(s) => t(s === "linear" ? "scaleMs" : "scaleNote")}
+              onChange={(s) => {
+                setChartScale(s);
+                chartScaleRef.current = s;
+                updateConfig("display", { chartScale: s });
+              }}
+              buttonClassName="flex-none px-2 text-[10px] whitespace-nowrap"
+            />
           </div>
         </CardHeader>
         <CardContent className="px-3 pb-3">
@@ -2278,7 +2362,7 @@ export default function App() {
                   <span className="ml-1 text-foreground">{chartTooltip.entry.ms}ms</span>
                   {bpm > 0 && (
                     <span className="ml-2 text-cyan-300">
-                      {nearestNoteDivision(chartTooltip.entry.ms, bpm)}
+                      {t("noteApprox", { d: nearestNoteDiv(chartTooltip.entry.ms, bpm) })}
                     </span>
                   )}
                 </div>
@@ -2300,7 +2384,7 @@ export default function App() {
         <DialogContent className="bg-zinc-900 border-border min-w-[480px] font-mono opacity-100">
           <DialogHeader>
             <DialogTitle className="text-lg text-muted-foreground">
-              Key Config
+              {t("keyConfig")}
             </DialogTitle>
           </DialogHeader>
 
@@ -2323,7 +2407,7 @@ export default function App() {
                           : hasBinding ? "bg-green-950 text-green-400"
                           : "bg-card text-muted-foreground hover:bg-secondary",
                       ].join(" ")}
-                      title="左クリック: 割り当て  右クリック: クリア"
+                      title={t("bindHint")}
                     >
                       <span className="text-2xl leading-none">{target === "SCR_NEG" ? "↶" : "↷"}</span>
                       <span className="break-all w-full text-center px-1 leading-tight min-h-[2.5rem]">{bindingLabel(keyConfig[target])}</span>
@@ -2350,7 +2434,7 @@ export default function App() {
                           : hasBinding ? "bg-green-950 border border-green-700 text-green-400"
                           : "bg-secondary border border-border text-muted-foreground hover:bg-accent",
                       ].join(" ")}
-                      title="左クリック: 割り当て  右クリック: クリア"
+                      title={t("bindHint")}
                     >
                       <span className="font-bold text-base">{label}</span>
                       <span className="break-all text-center px-0.5 leading-tight min-h-[2.5rem]">{bindingLabel(keyConfig[id])}</span>
@@ -2373,7 +2457,7 @@ export default function App() {
                           : hasBinding ? "bg-green-950 border border-green-700 text-green-400"
                           : "bg-secondary border border-border text-muted-foreground hover:bg-accent",
                       ].join(" ")}
-                      title="左クリック: 割り当て  右クリック: クリア"
+                      title={t("bindHint")}
                     >
                       <span className="font-bold text-base">{label}</span>
                       <span className="break-all text-center px-0.5 leading-tight min-h-[2.5rem]">{bindingLabel(keyConfig[id])}</span>
@@ -2385,7 +2469,7 @@ export default function App() {
           </div>
 
           <p className="text-sm text-muted-foreground mt-1 text-center">
-            左クリック: 入力待ち &nbsp;|&nbsp; 右クリック: 割り当てクリア
+            {t("bindHelp")}
           </p>
 
           <div className="flex items-center gap-2 mt-2 border-t border-border pt-2">
@@ -2400,13 +2484,13 @@ export default function App() {
               }}
             />
             <Label htmlFor="phoenix-wan" className="text-xs cursor-pointer">
-              PHOENIXWAN (axis を線形コントローラとして扱う)
+              {t("phoenixWan")}
             </Label>
           </div>
 
           <div className="flex justify-between mt-1">
-            <Button variant="secondary" size="sm" onClick={clearAll}>全クリア</Button>
-            <Button variant="outline" size="sm" onClick={closeConfig}>閉じる</Button>
+            <Button variant="secondary" size="sm" onClick={clearAll}>{t("clearAll")}</Button>
+            <Button variant="outline" size="sm" onClick={closeConfig}>{t("close")}</Button>
           </div>
         </DialogContent>
       </Dialog>

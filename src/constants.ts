@@ -1,9 +1,43 @@
-import type { LaneDef } from "./types";
+import type { ConstantSettings, LaneDef } from "./types";
+
+// ---- Constant モード -------------------------------------------------------
+
+export const CONSTANT_NOTE_DIVS = [8, 12, 16, 24, 32] as const;
+// 目標枚数の選択肢。null = ∞ (何枚続くか)
+export const CONSTANT_TARGET_COUNTS = [16, 32, 64, null] as const;
+// 許容幅 (target からのズレ比率) を難易度として見せる
+export const CONSTANT_LEVELS = [
+  { id: "EASY", ratio: 0.30 },
+  { id: "NORMAL", ratio: 0.20 },
+  { id: "HARD", ratio: 0.10 },
+] as const;
+
+export const CONSTANT_DEFAULTS: ConstantSettings = { noteDiv: 16, thresholdRatio: 0.20, targetCount: 16 };
+
+// config.json の値を現在の選択肢に丸める (旧バージョンの 0.40 / 0.50 などを吸収)
+export function normalizeConstantSettings(raw: {
+  thresholdRatio?: number; noteDivision?: number; targetCount?: number | null;
+} | undefined): ConstantSettings {
+  const ratio = raw?.thresholdRatio;
+  const level = typeof ratio === "number"
+    ? CONSTANT_LEVELS.reduce<(typeof CONSTANT_LEVELS)[number]>(
+        (a, b) => Math.abs(b.ratio - ratio) < Math.abs(a.ratio - ratio) ? b : a, CONSTANT_LEVELS[0])
+    : null;
+  const noteDiv = CONSTANT_NOTE_DIVS.find(d => d === raw?.noteDivision);
+  const target = CONSTANT_TARGET_COUNTS.find(c => c === raw?.targetCount);
+  return {
+    noteDiv: noteDiv ?? CONSTANT_DEFAULTS.noteDiv,
+    thresholdRatio: level?.ratio ?? CONSTANT_DEFAULTS.thresholdRatio,
+    targetCount: target !== undefined ? target : CONSTANT_DEFAULTS.targetCount,
+  };
+}
+
+// ---- Challenge モード ------------------------------------------------------
+
+export const CHALLENGE_DURATIONS = [1, 5, 10, 20, 30, 60] as const;
+export const CHALLENGE_DURATION_DEFAULT = 10;
 
 // ---- Canvas定数 -----------------------------------------------------------
-
-// Constant モードで許容する target からのズレ比率 (例: 0.30 = ±30%)
-export const CONSTANT_THRESHOLD_RATIO = 0.30;
 
 export const CANVAS_H = 600;
 export const HEADER_H = 40;

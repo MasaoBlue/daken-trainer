@@ -45,9 +45,9 @@ export interface ScrInfo {
   intervalMs: number | null;
   estimatedBpm: number | null;
   offsetMs: number | null;
-  noteDivision: string | null;
+  noteDivision: number | null;    // 最も近い音符 (16 = 16分)
   avgIntervalMs: number | null;
-  avgNoteDivision: string | null;
+  avgNoteDivision: number | null;
 }
 
 export interface IntervalEntry {
@@ -88,7 +88,16 @@ export interface RapidPressResult {
 
 // ---- Constant モード型 ----------------------------------------------------
 
-export type ConstantState = "idle" | "ready" | "running" | "done";
+export type ConstantState = "ready" | "running" | "done";
+
+export type ConstantNoteDiv = 8 | 12 | 16 | 24 | 32;
+
+// Constant モードの設定 (App が保持し、config.json に保存する)
+export interface ConstantSettings {
+  noteDiv: ConstantNoteDiv;
+  thresholdRatio: number;      // 許容比率。EASY 0.30 / NORMAL 0.20 / HARD 0.10
+  targetCount: number | null;  // 目標枚数。null = ∞ (何枚続くか)
+}
 
 export interface ConstantResult {
   date: string;
@@ -120,7 +129,10 @@ export interface AppConfig {
     gridMode: GridMode;
     // BPM / Scratch基点 グリッド時の補助線間隔 (4=4分, 8=8分, 16=16分)
     gridSubdivision: 4 | 8 | 16;
-    chartScale: "log" | "linear";
+    // 棒グラフの Y軸。linear = 間隔 (ms、標準) / log = 音符 (何分相当か)
+    chartScale?: "log" | "linear";
+    // 表示言語。未設定なら起動時にロケールから決める
+    language?: "ja" | "en";
   };
   tempo: {
     bpm: number;
@@ -137,9 +149,13 @@ export interface AppConfig {
   modes: {
     current: AppMode;
     // 各モード固有設定 (将来拡張枠として常設)
-    challenge: Record<string, never>;
+    challenge: {
+      duration?: number; // 制限時間 (秒)
+    };
     constant: {
-      thresholdRatio: number; // 許容比率 (0.10〜0.50、0.10刻み)
+      thresholdRatio: number; // 許容比率 (EASY 0.30 / NORMAL 0.20 / HARD 0.10)
+      noteDivision?: ConstantNoteDiv;
+      targetCount?: number | null; // null = ∞
     };
     drill: Record<string, never>;
   };

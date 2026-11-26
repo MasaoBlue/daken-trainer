@@ -1,0 +1,155 @@
+// ---- 表示文言 ---------------------------------------------------------------
+//
+// 表記ルール:
+// - モード名 (Free / Challenge / Constant) と判定の演出 (CLEAR! / FAILED / FINISH! /
+//   FAST / SLOW / EASY / NORMAL / HARD) は固有名詞扱いで常に英語。辞書には入れない。
+// - それ以外の説明ラベルは言語設定に従い、すべてこの辞書を通す。
+
+export type Lang = "ja" | "en";
+
+const ja = {
+  playFromHere: "ここから再生",
+  backToLive: "ライブに戻る",
+  keyConfig: "キー設定",
+
+  modeFree: "自由に回して速度を見る",
+  modeChallenge: "時間内に何枚回せるか",
+  modeConstant: "一定の間隔で回し続ける",
+  freeHint: "回すと、連続枚数と間隔が右に、速度の推移が下のグラフに出ます。",
+
+  promptStart: "入力で開始",
+  promptRetry: "入力で再挑戦",
+  promptKeep: "手を止めると次へ",
+  reset: "リセット",
+
+  time: "時間",
+  scratches: "枚数",
+  presses: "打鍵数",
+  perSec: "{v} 回/秒",
+  avg: "平均 {ms}ms",
+  tweetKey: "{dur}で{n}回キーを叩いたよ！",
+  tweetScr: "{dur}で{n}回スクラッチしたよ！",
+
+  note: "音符",
+  count: "枚数",
+  level: "判定",
+  goalPrefix: "BPM{bpm} の {div}分（{ms}ms）で",
+  goalCount: "{n}枚 回し切る",
+  goalEndless: "何枚続くか",
+  avgDev: "平均ズレ",
+  maxDev: "最大ズレ",
+  nth: "{n}枚目",
+  stoppedAt: "{n}枚で停止",
+
+  settings: "設定",
+  greenNum: "緑数字",
+  grid: "グリッド",
+  gridTime: "時間",
+  gridScr: "スクラッチ基点",
+  gridSub: "補助線",
+  clap: "クラップ音",
+  metronome: "メトロノーム",
+  volume: "音量",
+  maxGap: "最大間隔",
+  noteOpt: "{d}分",
+  noteApprox: "{d}分相当",
+
+  inputInfo: "入力情報",
+  infoCount: "連続枚数",
+  infoInterval: "間隔",
+  infoAvg: "平均間隔",
+  inputSpeed: "入力速度",
+  scaleMs: "間隔 (ms)",
+  scaleNote: "音符",
+
+  bindHint: "左クリック: 割り当て  右クリック: クリア",
+  bindHelp: "左クリック: 入力待ち  |  右クリック: 割り当てクリア",
+  phoenixWan: "PHOENIXWAN (axis を線形コントローラとして扱う)",
+  clearAll: "全クリア",
+  close: "閉じる",
+};
+
+export type TextKey = keyof typeof ja;
+
+const en: Record<TextKey, string> = {
+  playFromHere: "Play from here",
+  backToLive: "Back to live",
+  keyConfig: "Key Config",
+
+  modeFree: "Spin freely, watch your speed",
+  modeChallenge: "Most scratches in the time",
+  modeConstant: "Keep a steady interval",
+  freeHint: "Spin to see your streak and interval on the right, and the speed history in the chart below.",
+
+  promptStart: "Scratch to start",
+  promptRetry: "Scratch to retry",
+  promptKeep: "Stop to go again",
+  reset: "Reset",
+
+  time: "Time",
+  scratches: "Scratches",
+  presses: "Presses",
+  perSec: "{v} / sec",
+  avg: "Avg {ms}ms",
+  tweetKey: "{n} key presses in {dur}!",
+  tweetScr: "{n} scratches in {dur}!",
+
+  note: "Note",
+  count: "Count",
+  level: "Level",
+  goalPrefix: "Hold 1/{div} notes at {bpm} BPM ({ms} ms)",
+  goalCount: "for {n} scratches",
+  goalEndless: "as long as you can",
+  avgDev: "Avg off",
+  maxDev: "Max off",
+  nth: "#{n}",
+  stoppedAt: "Stopped at {n}",
+
+  settings: "Settings",
+  greenNum: "Green No.",
+  grid: "Grid",
+  gridTime: "Time",
+  gridScr: "From scratch",
+  gridSub: "Subdivision",
+  clap: "Clap sound",
+  metronome: "Metronome",
+  volume: "Volume",
+  maxGap: "Max gap",
+  noteOpt: "1/{d}",
+  noteApprox: "≈ 1/{d}",
+
+  inputInfo: "Input Info",
+  infoCount: "Streak",
+  infoInterval: "Interval",
+  infoAvg: "Average",
+  inputSpeed: "Input Speed",
+  scaleMs: "Interval (ms)",
+  scaleNote: "Note",
+
+  bindHint: "Left click: assign  Right click: clear",
+  bindHelp: "Left click: wait for input  |  Right click: clear binding",
+  phoenixWan: "PHOENIXWAN (treat the axis as a linear controller)",
+  clearAll: "Clear all",
+  close: "Close",
+};
+
+const DICT: Record<Lang, Record<TextKey, string>> = { ja, en };
+
+export type TFn = (key: TextKey, vars?: Record<string, string | number>) => string;
+
+export function makeT(lang: Lang): TFn {
+  const dict = DICT[lang];
+  return (key, vars) =>
+    vars ? dict[key].replace(/\{(\w+)\}/g, (_, name: string) => String(vars[name] ?? "")) : dict[key];
+}
+
+// 設定ファイルに言語が無いときの初期値 (OS / WebView のロケールから決める)
+export function detectLang(): Lang {
+  return navigator.language.toLowerCase().startsWith("ja") ? "ja" : "en";
+}
+
+// ズレ量の符号付き表示 (例: +3ms / −12ms / ±0ms)
+export function signedMs(v: number): string {
+  const r = Math.round(v);
+  return `${r > 0 ? "+" : r < 0 ? "−" : "±"}${Math.abs(r)}ms`;
+}

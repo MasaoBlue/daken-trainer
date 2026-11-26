@@ -1,15 +1,22 @@
-import { useEffect, useRef, useState, useCallback } from "react";
-import { Button } from "@/components/ui/button";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Label } from "@/components/ui/label";
-import {
-  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
-} from "@/components/ui/select";
-import type { ConstantState, ConstantResult } from "../types";
+import { Segmented } from "@/components/ui/segmented";
+import { cn } from "@/lib/utils";
+import { signedMs, type TFn } from "@/lib/i18n";
+import { CONSTANT_LEVELS, CONSTANT_NOTE_DIVS, CONSTANT_TARGET_COUNTS } from "../constants";
+import type { ConstantResult, ConstantSettings, ConstantState } from "../types";
+
+// Constant モード: 指定テンポ (BPM × 音符) の間隔を保ったまま、目標枚数を回し切る。
+//
+// 流れ:
+//   ready   … モードを選んだ時点でこの状態。最初の入力で running へ
+//   running … 間隔が許容幅を外れたら FAILED、目標枚数に届いたら CLEAR!
+//   done    … 結果を表示。回し続けている間は結果を残し (armed=false)、
+//             一度手を止めると (armed=true) 次の入力で新しい run が始まる
+// 設定 (音符 / 枚数 / 判定 / BPM) を変えると ready に戻る。Start ボタンは無い。
 
 interface ConstantModeProps {
-  // 任意レーンの最初の入力を検出 (ready→running 遷移用)
+  // 任意レーンのカウント済み入力ごとに発火 (run 開始とレーン自動検出に使う)
   onAnyInput: (cb: (laneId: string, nowJs: number) => void) => void;
   offAnyInput: (cb: (laneId: string, nowJs: number) => void) => void;
   // graphLane の interval / session reset 通知
@@ -21,19 +28,32 @@ interface ConstantModeProps {
   switchGraphLane: (laneId: string) => void;
   setScrResetMs: (ms: number | null) => void;
   onComplete: (result: ConstantResult) => void;
-  onNoteDivChange?: (div: 8 | 12 | 16 | 24 | 32) => void;
-  onThresholdRatioChange?: (ratio: number) => void;
-  initialThresholdRatio?: number;
+  settings: ConstantSettings;
+  onSettingsChange: (settings: ConstantSettings) => void;
   bpm: number;
+  t: TFn;
 }
 
-const NOTE_DIVS = [8, 12, 16, 24, 32] as const;
-type NoteDiv = (typeof NOTE_DIVS)[number];
-const THRESHOLD_RATIOS = [0.10, 0.20, 0.30, 0.40, 0.50] as const;
+type EndReason = "clear" | "deviation" | "stopped";
 
-function noteDivLabel(d: NoteDiv): string {
-  return `${d}分`;
+interface RunResult {
+  reason: EndReason;
+  endless: boolean;          // ∞ (何枚続くか) の run だったか
+  count: number;             // 許容幅内で回せた枚数
+  devMs: number | null;      // 失敗した interval の target からのズレ (deviation 時のみ)
+  avgDevMs: number | null;   // 成功 interval の平均ズレ
+  maxDevMs: number | null;   // 成功 interval の最大ズレ (符号付き)
 }
+
+interface View {
+  state: ConstantState;
+  armed: boolean;            // done 中、次の入力で新しい run を始めてよいか
+  count: number;
+  result: RunResult | null;
+  best: number;              // ∞ のときの、現在の設定でのベスト枚数
+}
+
+const INITIAL_VIEW: View = { state: "ready", armed: true, count: 0, result: null, best: 0 };
 
 export default function ConstantMode({
   onAnyInput,
@@ -45,321 +65,258 @@ export default function ConstantMode({
   switchGraphLane,
   setScrResetMs,
   onComplete,
-  onNoteDivChange,
-  onThresholdRatioChange,
-  initialThresholdRatio = 0.30,
+  settings,
+  onSettingsChange,
   bpm,
+  t,
 }: ConstantModeProps) {
-  const [state, setState] = useState<ConstantState>("idle");
-  const stateRef = useRef<ConstantState>("idle");
+  // 入力コールバックは描画と無関係なタイミングで来るので、最新値は ref で持つ
+  const [view, setView] = useState<View>(INITIAL_VIEW);
+  const viewRef = useRef<View>(INITIAL_VIEW);
+  const update = useCallback((patch: Partial<View>) => {
+    viewRef.current = { ...viewRef.current, ...patch };
+    setView(viewRef.current);
+  }, []);
 
-  const [noteDiv, setNoteDiv] = useState<NoteDiv>(16);
-  const noteDivRef = useRef<NoteDiv>(16);
-
-  const [thresholdRatio, setThresholdRatio] = useState<number>(initialThresholdRatio);
-  const thresholdRatioRef = useRef<number>(initialThresholdRatio);
-
-  const [useTarget, setUseTarget] = useState(false);
-  const useTargetRef = useRef(false);
-  const [targetCount, setTargetCount] = useState(16);
-  const [targetCountText, setTargetCountText] = useState("16");
-  const targetCountRef = useRef(16);
-
-  // 現在 BPM を ref で持ち続ける
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
   const bpmRef = useRef(bpm);
-  useEffect(() => { bpmRef.current = bpm; }, [bpm]);
-
-  // マウント時 + noteDiv 変更時に親へ通知 (App.tsx でグラフ Y軸 range の計算に利用)
-  // callback は意図的に deps から除外: 親が inline arrow を渡しても無限ループしないように
-  useEffect(() => {
-    onNoteDivChange?.(noteDiv);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [noteDiv]);
-
-  // マウント時 + ratio 変更時に親へ通知
-  useEffect(() => {
-    onThresholdRatioChange?.(thresholdRatio);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [thresholdRatio]);
-
-  // 達成カウント・平均
-  const achievedRef = useRef(0);
-  const [achieved, setAchieved] = useState(0);
+  bpmRef.current = bpm;
   const intervalsRef = useRef<number[]>([]);
-  const [avgInterval, setAvgInterval] = useState<number | null>(null);
 
-  const [result, setResult] = useState<ConstantResult | null>(null);
+  const targetMs = () => 60000 / bpmRef.current / (settingsRef.current.noteDiv / 4);
 
-  const targetIntervalMs = () => 60000 / bpmRef.current / (noteDivRef.current / 4);
+  // マウント時 + 設定 / BPM 変更時: ready に戻す。
+  // 遅いテンポでも連皿の途切れ判定で中断されないよう、reset 閾値を target の 2.5 倍に広げる。
+  useEffect(() => {
+    intervalsRef.current = [];
+    update(INITIAL_VIEW);
+    setScrResetMs(bpm > 0 ? Math.max(500, Math.round(targetMs() * 2.5)) : null);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings.noteDiv, settings.thresholdRatio, settings.targetCount, bpm]);
 
-  const stop = useCallback((endReason: "success" | "deviation" | "timeout", failedIntervalMs: number | null, failedDeviationMs: number | null) => {
-    stateRef.current = "done";
-    setState("done");
-    setScrResetMs(null); // 既定値に戻す
+  // モードを抜けたら reset 閾値を既定値に戻す
+  useEffect(() => () => setScrResetMs(null), [setScrResetMs]);
 
-    const target = targetIntervalMs();
-    const avg = intervalsRef.current.length > 0
-      ? Math.round(intervalsRef.current.reduce((s, v) => s + v, 0) / intervalsRef.current.length)
-      : null;
+  const finish = useCallback((reason: EndReason, devMs: number | null) => {
+    const s = settingsRef.current;
+    const v = viewRef.current;
+    const target = targetMs();
+    const ivs = intervalsRef.current;
+    const devs = ivs.map(iv => iv - target);
+    const avgDevMs = devs.length > 0 ? devs.reduce((a, b) => a + b, 0) / devs.length : null;
+    const maxDevMs = devs.length > 0 ? devs.reduce((a, b) => Math.abs(b) > Math.abs(a) ? b : a, 0) : null;
+    const endless = s.targetCount === null;
 
-    const r: ConstantResult = {
+    update({
+      state: "done",
+      // 手を止めて終わった場合は、既に入力が途切れているのでそのまま次を受け付ける
+      armed: reason === "stopped",
+      best: endless ? Math.max(v.best, v.count) : v.best,
+      result: { reason, endless, count: v.count, devMs, avgDevMs, maxDevMs },
+    });
+
+    onComplete({
       date: new Date().toISOString(),
       bpm: bpmRef.current,
-      noteDivision: noteDivRef.current,
+      noteDivision: s.noteDiv,
       targetIntervalMs: Math.round(target),
-      targetCount: useTargetRef.current ? targetCountRef.current : null,
-      achievedCount: achievedRef.current,
-      success: endReason === "success",
-      endReason,
-      failedIntervalMs,
-      failedDeviationMs,
-      avgIntervalMs: avg,
-    };
-    setResult(r);
-    onComplete(r);
-  }, [onComplete, setScrResetMs]);
+      targetCount: s.targetCount,
+      achievedCount: v.count,
+      success: reason === "clear",
+      endReason: reason === "clear" ? "success" : reason === "deviation" ? "deviation" : "timeout",
+      failedIntervalMs: devMs !== null ? Math.round(target + devMs) : null,
+      failedDeviationMs: devMs !== null ? Math.round(devMs) : null,
+      avgIntervalMs: ivs.length > 0 ? Math.round(ivs.reduce((a, b) => a + b, 0) / ivs.length) : null,
+    });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onComplete, update]);
 
-  // interval 受信ハンドラ
+  // graphLane の interval 確定 (2 枚目以降)。running 中だけ判定する。
+  // run の 1 枚目は interval を持たないので onFirstInput 側で数える。
   const onInterval = useCallback((intervalMs: number, _dir: number) => {
-    if (stateRef.current !== "ready" && stateRef.current !== "running") return;
-    if (stateRef.current === "ready") {
-      stateRef.current = "running";
-      setState("running");
-    }
-
-    const target = targetIntervalMs();
-    const deviation = intervalMs - target;
-    const ratio = Math.abs(deviation) / target;
-
-    if (ratio > thresholdRatioRef.current) {
-      // 失敗 (ズレ過大)
-      stop("deviation", intervalMs, Math.round(deviation));
+    if (viewRef.current.state !== "running") return;
+    const target = targetMs();
+    const dev = intervalMs - target;
+    if (Math.abs(dev) / target > settingsRef.current.thresholdRatio) {
+      finish("deviation", dev);
       return;
     }
-
-    // 成功 interval
-    achievedRef.current += 1;
-    setAchieved(achievedRef.current);
     intervalsRef.current.push(intervalMs);
-    const sum = intervalsRef.current.reduce((s, v) => s + v, 0);
-    setAvgInterval(Math.round(sum / intervalsRef.current.length));
-
-    if (useTargetRef.current && achievedRef.current >= targetCountRef.current) {
-      stop("success", null, null);
-    }
-  }, [stop]);
-
-  // graphLane の入力が途切れたら timeout として停止
-  const onReset = useCallback(() => {
-    if (stateRef.current === "running") {
-      stop("timeout", null, null);
-    }
-  }, [stop]);
-  useEffect(() => {
-    onGraphLaneReset(onReset);
-    return () => offGraphLaneReset(onReset);
-  }, [onGraphLaneReset, offGraphLaneReset, onReset]);
-
+    const count = viewRef.current.count + 1;
+    update({ count });
+    const goal = settingsRef.current.targetCount;
+    if (goal !== null && count >= goal) finish("clear", null);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [finish, update]);
   useEffect(() => {
     onGraphLaneInterval(onInterval);
     return () => offGraphLaneInterval(onInterval);
   }, [onGraphLaneInterval, offGraphLaneInterval, onInterval]);
 
-  const start = useCallback(() => {
-    achievedRef.current = 0;
-    setAchieved(0);
-    intervalsRef.current = [];
-    setAvgInterval(null);
-    setResult(null);
-    stateRef.current = "ready";
-    setState("ready");
-    // slow tempo でも SCR_RESET で中断されないよう、reset 閾値を target*2 + 余裕に設定
-    const target = targetIntervalMs();
-    setScrResetMs(Math.max(500, Math.round(target * 2.5)));
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [setScrResetMs]);
+  // graphLane の入力が途切れた
+  const onReset = useCallback(() => {
+    const v = viewRef.current;
+    if (v.state === "running") {
+      // 1 枚だけで止まった場合は間隔を一度も判定していないので、結果を出さず入力待ちに戻す
+      // (皿に触れただけで FAILED が出るのを防ぐ)
+      if (v.count < 2) update({ state: "ready", armed: true, count: 0 });
+      else finish("stopped", null);
+    } else if (v.state === "done" && !v.armed) {
+      update({ armed: true });
+    }
+  }, [finish, update]);
+  useEffect(() => {
+    onGraphLaneReset(onReset);
+    return () => offGraphLaneReset(onReset);
+  }, [onGraphLaneReset, offGraphLaneReset, onReset]);
 
-  // ready 中に任意レーンの最初の入力が来たらそのレーンに graphLane を切替して running へ
+  // 任意レーンの入力。ready (または手を止めたあとの done) なら、そのレーンで run を始める。
+  // App 側では interval 通知のあとに呼ばれるので、run の 1 枚目はここで数える。
   const onFirstInput = useCallback((laneId: string, _nowJs: number) => {
-    // done 中なら自動で次の run を開始 (state は ready に戻る)
-    if (stateRef.current === "done") {
-      start();
-    }
-    if (stateRef.current === "ready") {
-      switchGraphLane(laneId);
-      stateRef.current = "running";
-      setState("running");
-      achievedRef.current = 1;
-      setAchieved(1);
-    }
-  }, [start, switchGraphLane]);
+    const v = viewRef.current;
+    if (v.state === "running") return;
+    if (v.state === "done" && !v.armed) return;
+    intervalsRef.current = [];
+    switchGraphLane(laneId);
+    update({ state: "running", armed: false, count: 1, result: null });
+  }, [switchGraphLane, update]);
   useEffect(() => {
     onAnyInput(onFirstInput);
     return () => offAnyInput(onFirstInput);
   }, [onAnyInput, offAnyInput, onFirstInput]);
 
-  const reset = () => {
-    stateRef.current = "idle";
-    setState("idle");
-    achievedRef.current = 0;
-    setAchieved(0);
-    intervalsRef.current = [];
-    setAvgInterval(null);
-    setResult(null);
-    setScrResetMs(null);
-  };
-
-  // 表示用 target は state / props 直参照で常に最新を反映
-  const targetForDisplay = bpm > 0 ? 60000 / bpm / (noteDiv / 4) : 0;
-  const targetStr = bpm > 0 ? `${targetForDisplay.toFixed(1)}ms` : "—";
+  // ---- 表示 ----
+  const { state, armed, count, result, best } = view;
+  const locked = state === "running";
+  const endless = settings.targetCount === null;
+  const targetForDisplay = bpm > 0 ? 60000 / bpm / (settings.noteDiv / 4) : 0;
+  const level = CONSTANT_LEVELS.find(l => l.ratio === settings.thresholdRatio) ?? CONSTANT_LEVELS[1];
+  const shown = state === "ready" ? 0 : count;
 
   return (
-    <Card className={`h-fit shrink-0 w-[160px] ${state === "running" ? "border-blue-500/50 shadow-[0_0_8px_rgba(59,130,246,0.2)]" : ""}`}>
+    <Card className={cn("h-fit shrink-0 w-[160px]", locked && "border-blue-500/50 shadow-[0_0_8px_rgba(59,130,246,0.2)]")}>
       <CardHeader className="pb-2 pt-3 px-3">
         <CardTitle className="text-xs text-muted-foreground">Constant</CardTitle>
       </CardHeader>
       <CardContent className="px-3 pb-3 flex flex-col gap-2">
-        {/* 間隔 */}
-        <div className="flex items-center justify-between gap-2">
-          <Label className="text-xs">間隔</Label>
-          <Select
-            value={String(noteDiv)}
-            disabled={state === "ready" || state === "running"}
-            onValueChange={(v) => {
-              const d = parseInt(v) as NoteDiv;
-              if (!NOTE_DIVS.includes(d as typeof NOTE_DIVS[number])) return;
-              setNoteDiv(d);
-              noteDivRef.current = d;
-            }}
-          >
-            <SelectTrigger className="h-7 w-20 text-xs">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {NOTE_DIVS.map(d => (
-                <SelectItem key={d} value={String(d)} className="text-xs">{noteDivLabel(d)}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+        {/* 目的: 今の設定で何をすればよいかを 1 文で */}
+        <div className="text-[11px] leading-relaxed rounded-md bg-muted px-2 py-1.5 text-zinc-300">
+          {t("goalPrefix", { bpm, div: settings.noteDiv, ms: Math.round(targetForDisplay * 10) / 10 })}
+          <br />
+          <b className="text-white">
+            {endless ? t("goalEndless") : t("goalCount", { n: settings.targetCount ?? 0 })}
+          </b>
         </div>
 
-        {/* 許容 */}
-        <div className="flex items-center justify-between gap-2">
-          <Label className="text-xs">許容</Label>
-          <Select
-            value={String(thresholdRatio)}
-            disabled={state === "ready" || state === "running"}
-            onValueChange={(v) => {
-              const r = parseFloat(v);
-              if (isNaN(r)) return;
-              setThresholdRatio(r);
-              thresholdRatioRef.current = r;
-            }}
-          >
-            <SelectTrigger className="h-7 w-20 text-xs">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {THRESHOLD_RATIOS.map(r => (
-                <SelectItem key={r} value={String(r)} className="text-xs">±{Math.round(r * 100)}%</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+        {/* 音符 */}
+        <div className="flex flex-col gap-1">
+          <span className="text-[10px] text-muted-foreground">{t("note")}</span>
+          <Segmented
+            options={CONSTANT_NOTE_DIVS}
+            value={settings.noteDiv}
+            disabled={locked}
+            onChange={(noteDiv) => onSettingsChange({ ...settings, noteDiv })}
+          />
         </div>
 
         {/* 目標枚数 */}
-        <div className="flex items-center gap-2">
-          <Checkbox
-            id="constant-use-target"
-            checked={useTarget}
-            disabled={state === "ready" || state === "running"}
-            onCheckedChange={(checked) => {
-              const on = !!checked;
-              setUseTarget(on);
-              useTargetRef.current = on;
-            }}
+        <div className="flex flex-col gap-1">
+          <span className="text-[10px] text-muted-foreground">{t("count")}</span>
+          <Segmented
+            options={CONSTANT_TARGET_COUNTS}
+            value={settings.targetCount}
+            disabled={locked}
+            label={(c) => c === null ? "∞" : c}
+            onChange={(targetCount) => onSettingsChange({ ...settings, targetCount })}
           />
-          <Label htmlFor="constant-use-target" className="text-xs cursor-pointer">目標</Label>
-          <input
-            type="number"
-            min={1}
-            max={9999}
-            value={targetCountText}
-            disabled={!useTarget || state === "ready" || state === "running"}
-            onChange={(e) => {
-              setTargetCountText(e.target.value);
-              const v = parseInt(e.target.value);
-              if (!isNaN(v) && v >= 1) {
-                setTargetCount(v);
-                targetCountRef.current = v;
-              }
-            }}
-            onBlur={(e) => {
-              const v = parseInt(e.target.value);
-              const resolved = (!isNaN(v) && v >= 1) ? Math.min(9999, v) : 16;
-              setTargetCount(resolved);
-              targetCountRef.current = resolved;
-              setTargetCountText(String(resolved));
-            }}
-            className="w-14 bg-input border border-border text-foreground font-mono text-xs px-1.5 py-0.5 rounded disabled:opacity-50"
-          />
-          <span className="text-xs text-muted-foreground">枚</span>
         </div>
 
-        {/* Start/Reset */}
-        {state === "idle" || state === "done" ? (
-          <Button size="sm" variant="default" className="text-xs h-7" onClick={start}>
-            Start
-          </Button>
-        ) : (
-          <Button size="sm" variant="outline" className="text-xs h-7" onClick={reset}>
-            Reset
-          </Button>
-        )}
+        {/* 判定 (許容幅) */}
+        <div className="flex flex-col gap-1">
+          <span className="text-[10px] text-muted-foreground flex justify-between">
+            <span>{t("level")}</span>
+            <span className="tabular-nums">±{Math.round(level.ratio * 100)}%</span>
+          </span>
+          <Segmented
+            options={CONSTANT_LEVELS.map(l => l.id)}
+            value={level.id}
+            disabled={locked}
+            onChange={(id) => {
+              const next = CONSTANT_LEVELS.find(l => l.id === id);
+              if (next) onSettingsChange({ ...settings, thresholdRatio: next.ratio });
+            }}
+          />
+        </div>
 
-        {/* 常時表示: 枚数 / 目標 / 平均 */}
-        <div className="flex flex-col gap-1 border-t border-border pt-2">
-          <div className="flex justify-between">
-            <span className="text-xs text-muted-foreground">枚数</span>
-            <span className={`text-sm font-bold tabular-nums ${achieved > 0 ? "text-yellow-300" : "text-muted"}`}>
-              {achieved > 0 ? `${achieved}${useTarget ? ` / ${targetCount}` : ""}` : "—"}
-            </span>
+        {/* 進捗 */}
+        <div className="border-t border-border pt-2">
+          <div className={cn(
+            "text-3xl font-bold tabular-nums text-center leading-tight",
+            locked ? "text-yellow-300" : shown > 0 ? "text-foreground" : "text-zinc-700",
+          )}>
+            {shown > 0 ? shown : "—"}
+            {!endless && <span className="text-sm font-normal text-muted-foreground"> / {settings.targetCount}</span>}
           </div>
-          <div className="flex justify-between text-xs">
-            <span className="text-muted-foreground">目標</span>
-            <span className="tabular-nums">{targetStr}</span>
-          </div>
-          <div className="flex justify-between text-xs">
-            <span className="text-muted-foreground">平均</span>
-            <span className="tabular-nums">{avgInterval !== null ? `${avgInterval}ms` : "—"}</span>
-          </div>
-          {state === "ready" && (
-            <span className="text-xs text-muted-foreground animate-pulse text-center">入力で開始</span>
+          {endless ? (
+            <div className="text-[10px] text-muted-foreground text-center tabular-nums">
+              BEST {best > 0 ? best : "—"}
+            </div>
+          ) : (
+            <div className="h-1 mt-1.5 rounded-full bg-muted overflow-hidden">
+              <div
+                className="h-full bg-primary"
+                style={{ width: `${Math.min(100, (shown / (settings.targetCount ?? 1)) * 100)}%` }}
+              />
+            </div>
           )}
         </div>
 
-        {/* 結果表示 */}
-        {state === "done" && result && (
-          <div className="flex flex-col gap-1 border-t border-border pt-2">
-            {result.endReason === "success" ? (
-              <div className="text-sm font-bold text-green-400 text-center">CLEAR!</div>
-            ) : result.endReason === "deviation" ? (
-              <div className="text-sm font-bold text-red-400 text-center">FAILED</div>
+        {/* 結果 */}
+        {result && (
+          <div className="flex flex-col gap-1 border-t border-border pt-2 text-xs">
+            {result.endless ? (
+              <div className="text-base font-bold text-green-400 text-center">FINISH!</div>
+            ) : result.reason === "clear" ? (
+              <div className="text-base font-bold text-green-400 text-center">CLEAR!</div>
             ) : (
-              <div className="text-sm font-bold text-orange-400 text-center">STOPPED</div>
+              <div className="text-base font-bold text-red-400 text-center">FAILED</div>
             )}
-            {result.endReason === "deviation" && result.failedDeviationMs !== null && (
+            {result.reason === "deviation" && result.devMs !== null && (
               <div className="flex items-baseline justify-center gap-2">
-                <span className="text-xs text-muted-foreground tabular-nums">{result.achievedCount + 1}枚目</span>
-                <span className={`text-sm font-bold tabular-nums ${
-                  result.failedDeviationMs < 0 ? "text-blue-400" : "text-red-400"
-                }`}>
-                  {result.failedDeviationMs < 0 ? "FAST" : "SLOW"} {result.failedDeviationMs > 0 ? "+" : ""}{result.failedDeviationMs}ms
+                <span className="text-muted-foreground tabular-nums">{t("nth", { n: result.count + 1 })}</span>
+                <span className={cn("font-bold tabular-nums", result.devMs < 0 ? "text-blue-400" : "text-red-400")}>
+                  {result.devMs < 0 ? "FAST" : "SLOW"} {signedMs(result.devMs)}
                 </span>
               </div>
             )}
+            {result.reason === "stopped" && !result.endless && (
+              <div className="text-center text-muted-foreground tabular-nums">{t("stoppedAt", { n: result.count })}</div>
+            )}
+            {(result.reason === "clear" || result.endless) && result.avgDevMs !== null && result.maxDevMs !== null && (
+              <>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">{t("avgDev")}</span>
+                  <span className="tabular-nums">{signedMs(result.avgDevMs)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">{t("maxDev")}</span>
+                  <span className="tabular-nums">{signedMs(result.maxDevMs)}</span>
+                </div>
+              </>
+            )}
           </div>
         )}
+
+        {/* 次に何をすればよいか */}
+        {state === "ready" && (
+          <span className="text-xs animate-pulse text-center">{t("promptStart")}</span>
+        )}
+        {state === "done" && (armed ? (
+          <span className="text-xs animate-pulse text-center">{t("promptRetry")}</span>
+        ) : (
+          <span className="text-[10px] text-muted-foreground text-center">{t("promptKeep")}</span>
+        ))}
       </CardContent>
     </Card>
   );
