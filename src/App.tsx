@@ -32,10 +32,10 @@ import {
 import { nearestNoteDiv } from "./lib/noteUtils";
 import { readConfig, writeConfig } from "./lib/storage";
 import { detectLang, makeT, type Lang, type TextKey } from "./lib/i18n";
-import { cn } from "@/lib/utils";
 import { Segmented } from "@/components/ui/segmented";
 import DrillMode from "./components/DrillMode";
 import ConstantMode from "./components/ConstantMode";
+import { ModeSelect } from "./components/ModeSelect";
 
 // ---- キーコンフィグ ユーティリティ -----------------------------------------
 
@@ -1767,6 +1767,18 @@ export default function App() {
 
   const width = LANE_DEFS.reduce((s, d) => s + d.w, 0);
 
+  // モード選択。各モードのカードの一番上に差し込む
+  const modeSelect = (
+    <ModeSelect
+      options={MODE_DEFS.map(m => ({ id: m.id, name: m.name, desc: t(m.desc) }))}
+      value={appMode}
+      onChange={(m) => {
+        setAppMode(m);
+        updateConfig("modes", { current: m });
+      }}
+    />
+  );
+
   // キーコンフィグ操作
   const startAssigning = (target: string) => { assigningRef.current = target; setAssigningTarget(target); };
   const clearBinding = (target: string) => {
@@ -1834,47 +1846,17 @@ export default function App() {
 
         {/* 左カラム: モード選択 + モード固有カード */}
         <div className="flex flex-col gap-2 shrink-0 w-[160px]">
-          {/* モード選択: 全モードを常に表示し、何をするモードかを 1 行で添える。
+          {/* モード選択 (modeSelect) は各モードのカードの一番上に置き、カードの見出しを兼ねる。
               選んだ時点でそのモードは「入力で開始」の状態になる (Start 操作は無い)。 */}
-          {/* 見た目は「選択肢の束」にする: 3 つを 1 つの枠にまとめて区切り線で分け、選択中は
-              他の切替 (Segmented) と同じ塗りつぶしの青。下の情報カード (角丸の独立した箱) と
-              形も色も変えて、ここが切り替える場所だと分かるようにする。 */}
-          <div
-            role="tablist"
-            aria-orientation="vertical"
-            className="flex flex-col rounded-md border border-border overflow-hidden"
-          >
-            {MODE_DEFS.map((m, i) => {
-              const on = appMode === m.id;
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={on}
-                  onClick={() => {
-                    if (on) return;
-                    setAppMode(m.id);
-                    updateConfig("modes", { current: m.id });
-                  }}
-                  className={cn(
-                    "text-left px-2 py-1.5 flex flex-col gap-px transition-colors",
-                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                    i > 0 && "border-t border-border",
-                    on ? "bg-primary cursor-default" : "hover:bg-muted cursor-pointer",
-                  )}
-                >
-                  <span className={cn("text-sm font-bold", on ? "text-primary-foreground" : "text-muted-foreground")}>{m.name}</span>
-                  <span className={cn("text-xs leading-snug", on ? "text-primary-foreground/90" : "text-muted-foreground")}>{t(m.desc)}</span>
-                </button>
-              );
-            })}
-          </div>
 
         {/* Free モード: 設定は無いので、どこを見ればよいかだけ案内する */}
         {appMode === "free" && (
-          // 枠の無い地の文にする (操作するものが無いので、箱にするとモード選択の続きに見える)
-          <p className="px-1 text-xs leading-relaxed text-muted-foreground">{t("freeHint")}</p>
+          <Card className="h-fit shrink-0 w-[160px]">
+            {modeSelect}
+            <CardContent className="px-3 py-3">
+              <p className="text-xs leading-relaxed text-muted-foreground">{t("freeHint")}</p>
+            </CardContent>
+          </Card>
         )}
 
         {/* チャレンジモード */}
@@ -1884,6 +1866,7 @@ export default function App() {
             ? "border-cyan-500/50 shadow-[0_0_8px_rgba(6,182,212,0.2)]"
             : "border-orange-500/50 shadow-[0_0_8px_rgba(255,165,0,0.2)]")
           : ""}`}>
+          {modeSelect}
           <CardContent className="px-3 py-3 flex flex-col gap-2 items-center">
             {/* 時間選択ボタン: 選択中の時間は常に強調。選び直すと「入力で開始」に戻る */}
             <span className="text-xs text-muted-foreground self-start">{t("time")}</span>
@@ -2026,6 +2009,7 @@ export default function App() {
         {/* Constantモード */}
         {appMode === "constant" && (
           <ConstantMode
+            header={modeSelect}
             onAnyInput={onAnyInput}
             offAnyInput={offAnyInput}
             onGraphLaneInterval={onGraphLaneInterval}

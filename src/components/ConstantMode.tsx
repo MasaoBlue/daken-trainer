@@ -32,6 +32,8 @@ interface ConstantModeProps {
   onSettingsChange: (settings: ConstantSettings) => void;
   bpm: number;
   t: TFn;
+  // カードの一番上に置く要素 (モード選択)
+  header?: ReactNode;
 }
 
 type EndReason = "clear" | "deviation" | "stopped";
@@ -69,6 +71,7 @@ export default function ConstantMode({
   onSettingsChange,
   bpm,
   t,
+  header,
 }: ConstantModeProps) {
   // 入力コールバックは描画と無関係なタイミングで来るので、最新値は ref で持つ
   const [view, setView] = useState<View>(INITIAL_VIEW);
@@ -233,7 +236,7 @@ export default function ConstantMode({
 
   return (
     <Card className={cn("h-fit shrink-0 w-[160px]", locked && "border-blue-500/50 shadow-[0_0_8px_rgba(59,130,246,0.2)]")}>
-      {/* モード名は真上のモード選択ボタンに出ているので、カード見出しは置かない (縦幅の節約) */}
+      {header}
       <CardContent className="px-3 py-3 flex flex-col gap-2">
         {/* 目的: 今の設定で何をすればよいかを 1 文で */}
         <div className="text-xs leading-relaxed rounded-md bg-muted px-2 py-1.5 text-zinc-300">
