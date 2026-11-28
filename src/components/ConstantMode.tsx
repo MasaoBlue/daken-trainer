@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Card, CardContent } from "@/components/ui/card";
 import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import { signedMs, type TFn } from "@/lib/i18n";
@@ -194,12 +194,47 @@ export default function ConstantMode({
   const level = CONSTANT_LEVELS.find(l => l.ratio === settings.thresholdRatio) ?? CONSTANT_LEVELS[1];
   const shown = state === "ready" ? 0 : count;
 
+  // 結果の詳細は最大 2 行 (表示欄の高さを固定しているため)。
+  // 優先順: 失敗理由 → 平均ズレ → 最大ズレ
+  const detailLines: ReactNode[] = [];
+  if (result) {
+    if (result.reason === "deviation" && result.devMs !== null) {
+      detailLines.push(
+        <div key="dev" className="flex items-baseline justify-center gap-2">
+          <span className="text-muted-foreground tabular-nums">{t("nth", { n: result.count + 1 })}</span>
+          <span className={cn("font-bold tabular-nums", result.devMs < 0 ? "text-blue-400" : "text-red-400")}>
+            {result.devMs < 0 ? "FAST" : "SLOW"} {signedMs(result.devMs)}
+          </span>
+        </div>,
+      );
+    }
+    if (result.reason === "stopped" && !result.endless) {
+      detailLines.push(
+        <div key="stop" className="text-center text-muted-foreground tabular-nums">{t("stoppedAt", { n: result.count })}</div>,
+      );
+    }
+    if ((result.reason === "clear" || result.endless) && result.avgDevMs !== null && result.maxDevMs !== null) {
+      detailLines.push(
+        <div key="avg" className="flex justify-between">
+          <span className="text-muted-foreground">{t("avgDev")}</span>
+          <span className="tabular-nums">{signedMs(result.avgDevMs)}</span>
+        </div>,
+      );
+      if (detailLines.length < 2) {
+        detailLines.push(
+          <div key="max" className="flex justify-between">
+            <span className="text-muted-foreground">{t("maxDev")}</span>
+            <span className="tabular-nums">{signedMs(result.maxDevMs)}</span>
+          </div>,
+        );
+      }
+    }
+  }
+
   return (
     <Card className={cn("h-fit shrink-0 w-[160px]", locked && "border-blue-500/50 shadow-[0_0_8px_rgba(59,130,246,0.2)]")}>
-      <CardHeader className="pb-2 pt-3 px-3">
-        <CardTitle className="text-xs text-muted-foreground">Constant</CardTitle>
-      </CardHeader>
-      <CardContent className="px-3 pb-3 flex flex-col gap-2">
+      {/* モード名は真上のモード選択ボタンに出ているので、カード見出しは置かない (縦幅の節約) */}
+      <CardContent className="px-3 py-3 flex flex-col gap-2">
         {/* 目的: 今の設定で何をすればよいかを 1 文で */}
         <div className="text-xs leading-relaxed rounded-md bg-muted px-2 py-1.5 text-zinc-300">
           {t("goalPrefix", { bpm, div: settings.noteDiv, ms: Math.round(targetForDisplay * 10) / 10 })}
@@ -273,51 +308,28 @@ export default function ConstantMode({
           )}
         </div>
 
-        {/* 結果 */}
-        {result && (
-          <div className="flex flex-col gap-1 border-t border-border pt-2 text-xs">
-            {result.endless ? (
-              <div className="text-base font-bold text-green-400 text-center">FINISH!</div>
-            ) : result.reason === "clear" ? (
-              <div className="text-base font-bold text-green-400 text-center">CLEAR!</div>
-            ) : (
-              <div className="text-base font-bold text-red-400 text-center">FAILED</div>
-            )}
-            {result.reason === "deviation" && result.devMs !== null && (
-              <div className="flex items-baseline justify-center gap-2">
-                <span className="text-muted-foreground tabular-nums">{t("nth", { n: result.count + 1 })}</span>
-                <span className={cn("font-bold tabular-nums", result.devMs < 0 ? "text-blue-400" : "text-red-400")}>
-                  {result.devMs < 0 ? "FAST" : "SLOW"} {signedMs(result.devMs)}
-                </span>
-              </div>
-            )}
-            {result.reason === "stopped" && !result.endless && (
-              <div className="text-center text-muted-foreground tabular-nums">{t("stoppedAt", { n: result.count })}</div>
-            )}
-            {(result.reason === "clear" || result.endless) && result.avgDevMs !== null && result.maxDevMs !== null && (
-              <>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">{t("avgDev")}</span>
-                  <span className="tabular-nums">{signedMs(result.avgDevMs)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">{t("maxDev")}</span>
-                  <span className="tabular-nums">{signedMs(result.maxDevMs)}</span>
-                </div>
-              </>
-            )}
-          </div>
-        )}
-
-        {/* 次に何をすればよいか */}
-        {state === "ready" && (
-          <span className="text-xs animate-pulse text-center">{t("promptStart")}</span>
-        )}
-        {state === "done" && (armed ? (
-          <span className="text-xs animate-pulse text-center">{t("promptRetry")}</span>
-        ) : (
-          <span className="text-xs text-muted-foreground text-center">{t("promptKeep")}</span>
-        ))}
+        {/* 結果 + 次に何をすればよいか。
+            高さは「判定 1 行 + 詳細 2 行 + 案内 1 行」ぶんで固定する。状態が変わっても
+            カードの高さが変わらないので、終了時に左カラムが伸びてスクロールバーが出ることがない。 */}
+        <div className="h-[84px] flex flex-col justify-center gap-1 text-xs">
+          {result && (
+            <div className={cn(
+              "text-base font-bold text-center",
+              result.endless || result.reason === "clear" ? "text-green-400" : "text-red-400",
+            )}>
+              {result.endless ? "FINISH!" : result.reason === "clear" ? "CLEAR!" : "FAILED"}
+            </div>
+          )}
+          {detailLines}
+          {state === "ready" && (
+            <span className="animate-pulse text-center">{t("promptStart")}</span>
+          )}
+          {state === "done" && (armed ? (
+            <span className="animate-pulse text-center">{t("promptRetry")}</span>
+          ) : (
+            <span className="text-muted-foreground text-center">{t("promptKeep")}</span>
+          ))}
+        </div>
       </CardContent>
     </Card>
   );

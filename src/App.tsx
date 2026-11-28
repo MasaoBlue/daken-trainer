@@ -1865,10 +1865,8 @@ export default function App() {
         {/* Free モード: 設定は無いので、どこを見ればよいかだけ案内する */}
         {appMode === "free" && (
           <Card className="h-fit shrink-0 w-[160px]">
-            <CardHeader className="pb-2 pt-3 px-3">
-              <CardTitle className="text-xs text-muted-foreground">Free</CardTitle>
-            </CardHeader>
-            <CardContent className="px-3 pb-3">
+            {/* モード名は真上のモード選択ボタンに出ているので、カード見出しは置かない */}
+            <CardContent className="px-3 py-3">
               <p className="text-xs leading-relaxed text-muted-foreground">{t("freeHint")}</p>
             </CardContent>
           </Card>
@@ -1881,10 +1879,7 @@ export default function App() {
             ? "border-cyan-500/50 shadow-[0_0_8px_rgba(6,182,212,0.2)]"
             : "border-orange-500/50 shadow-[0_0_8px_rgba(255,165,0,0.2)]")
           : ""}`}>
-          <CardHeader className="pb-2 pt-3 px-3">
-            <CardTitle className="text-xs text-muted-foreground">Challenge</CardTitle>
-          </CardHeader>
-          <CardContent className="px-3 pb-3 flex flex-col gap-2 items-center">
+          <CardContent className="px-3 py-3 flex flex-col gap-2 items-center">
             {/* 時間選択ボタン: 選択中の時間は常に強調。選び直すと「入力で開始」に戻る */}
             <span className="text-xs text-muted-foreground self-start">{t("time")}</span>
             <div className="grid grid-cols-3 gap-1 w-full">
@@ -2328,7 +2323,7 @@ export default function App() {
                   value={graphLane}
                   onValueChange={(v) => switchGraphLane(v)}
                 >
-                  <SelectTrigger className="h-6 w-20 text-xs">
+                  <SelectTrigger className="h-6 w-24 text-xs">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>

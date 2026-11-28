@@ -80,9 +80,10 @@ const en: Record<TextKey, string> = {
   backToLive: "Back to live",
   keyConfig: "Key Config",
 
-  modeFree: "Spin freely, watch your speed",
-  modeChallenge: "Most scratches in the time",
-  modeConstant: "Keep a steady interval",
+  // 英語の説明も 1 行 (約 20 文字) に収める。折り返すと左カラムの縦幅が足りなくなる
+  modeFree: "Check your speed",
+  modeChallenge: "Timed scratch count",
+  modeConstant: "Keep a steady pace",
   freeHint: "Spin to see your streak and interval on the right, and the speed history in the chart below.",
 
   promptStart: "Scratch to start",
@@ -101,7 +102,7 @@ const en: Record<TextKey, string> = {
   note: "Note value",
   count: "Count",
   level: "Tolerance",
-  goalPrefix: "Hold 1/{div} notes at {bpm} BPM ({ms} ms)",
+  goalPrefix: "Hold 1/{div} at BPM{bpm} ({ms}ms)",
   goalCount: "for {n} scratches",
   goalEndless: "as long as you can",
   avgDev: "Avg off",

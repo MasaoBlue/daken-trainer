@@ -25,3 +25,6 @@ dist-ssr
 
 # Claude Code
 .claude/settings.json
+
+# UI モックアップ (ローカル確認用。リポジトリには入れない)
+mockup/
