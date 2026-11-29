@@ -308,7 +308,8 @@ function computeConstantInfo(
 // 現在の linear モード Y軸 range を決定する
 // - Constant モード時: 許容比率 (±X%) に合わせて zoom (threshold ラインがハミ出ないよう
 //   許容幅の +15% を表示)
-// - それ以外: 1ms 〜 (chartMaxMs - 1)。chartMaxMs はユーザーが選ぶ縦軸の上限
+// - それ以外: 0ms 〜 (chartMaxMs - 1)。0 から始めるのは、上端に 0 の目盛り線を出すため。
+//   chartMaxMs はユーザーが選ぶ縦軸の上限
 //   (連皿しきい値「最大間隔」とは独立。表示だけに効き、カウントには影響しない)
 function computeLinRange(
   constantInfo: { targetMs: number; lowerMs: number; upperMs: number } | null,
@@ -322,7 +323,7 @@ function computeLinRange(
       maxMs: Math.round(constantInfo.targetMs + halfRange),
     };
   }
-  return { minMs: 1, maxMs: Math.max(2, chartMaxMs - 1) };
+  return { minMs: 0, maxMs: Math.max(2, chartMaxMs - 1) };
 }
 
 // 横スクロール時もY軸ラベルが見えるよう、スクロール領域の外に固定overlayで描画する
@@ -389,6 +390,7 @@ function drawYAxisLabels(
       const TICK_COLOR = "#888";
       const firstTick = Math.ceil(linMinMs / TICK_STEP_MS) * TICK_STEP_MS;
       for (let ms = firstTick; ms <= linMaxMs; ms += TICK_STEP_MS) {
+        if (ms === 0) continue; // 0 は線だけ出す (ラベルは出さない)
         drawLabel(ms, TICK_COLOR, false);
       }
     }
@@ -524,6 +526,13 @@ function drawBarChart(
         const y = msToY(ms);
         if (y < PAD_T || y > PAD_T + plotH) continue;
         ctx.strokeStyle = TICK_COLOR;
+        if (ms === 0) {
+          // 0 の線は下端のベースラインと同じ実線にする
+          ctx.strokeStyle = "#555";
+          ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.moveTo(plotX, y + 0.5); ctx.lineTo(w, y + 0.5); ctx.stroke();
+          continue;
+        }
         ctx.globalAlpha = 0.5;
         ctx.setLineDash([4, 3]);
         ctx.lineWidth = 1;
@@ -571,8 +580,8 @@ function drawBarChart(
     drawLine(constantInfo.targetMs, "#ff3", []);
   }
 
-  // グラフ最下端 (X軸) のベースライン
-  ctx.strokeStyle = "#888";
+  // グラフ最下端 (X軸) のベースライン (上端の 0 の線と同じ色)
+  ctx.strokeStyle = "#555";
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.moveTo(plotX, PAD_T + plotH + 0.5);
