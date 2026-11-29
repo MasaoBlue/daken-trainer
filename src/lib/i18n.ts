@@ -12,10 +12,10 @@ const ja = {
   backToLive: "ライブに戻る",
   keyConfig: "キー設定",
 
-  modeFree: "自由に回して速度を見る",
-  modeChallenge: "時間内に何枚回せるか",
-  modeConstant: "一定の間隔で回し続ける",
-  freeHint: "回すと、連続枚数と間隔が右に、速度の推移が下のグラフに出ます。",
+  modeFree: "自由入力",
+  modeChallenge: "時間内に何回入力できるか",
+  modeConstant: "一定間隔で入力し続ける",
+  freeHint: "入力すると、連続枚数と間隔が右に、速度の推移が下のグラフに出ます。",
 
   promptStart: "入力で開始",
   promptRetry: "入力で再挑戦",
@@ -34,7 +34,7 @@ const ja = {
   count: "枚数",
   level: "許容範囲",
   goalPrefix: "BPM{bpm} の {div}分（{ms}ms）で",
-  goalCount: "{n}枚 回し切る",
+  goalCount: "{n}枚 入力する",
   goalEndless: "何枚続くか",
   avgDev: "平均ズレ",
   maxDev: "最大ズレ",
@@ -81,13 +81,13 @@ const en: Record<TextKey, string> = {
   keyConfig: "Key Config",
 
   // 英語の説明も 1 行 (約 20 文字) に収める。折り返すと左カラムの縦幅が足りなくなる
-  modeFree: "Check your speed",
-  modeChallenge: "Timed scratch count",
+  modeFree: "Free input",
+  modeChallenge: "Timed input count",
   modeConstant: "Keep a steady pace",
-  freeHint: "Spin to see your streak and interval on the right, and the speed history in the chart below.",
+  freeHint: "Input to see your streak and interval on the right, and the speed history in the chart below.",
 
-  promptStart: "Scratch to start",
-  promptRetry: "Scratch to retry",
+  promptStart: "Input to start",
+  promptRetry: "Input to retry",
   promptKeep: "Stop to go again",
   reset: "Reset",
 
@@ -103,7 +103,7 @@ const en: Record<TextKey, string> = {
   count: "Count",
   level: "Tolerance",
   goalPrefix: "Hold 1/{div} at BPM{bpm} ({ms}ms)",
-  goalCount: "for {n} scratches",
+  goalCount: "for {n} inputs",
   goalEndless: "as long as you can",
   avgDev: "Avg off",
   maxDev: "Max off",

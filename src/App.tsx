@@ -33,6 +33,7 @@ import { nearestNoteDiv } from "./lib/noteUtils";
 import { readConfig, writeConfig } from "./lib/storage";
 import { detectLang, makeT, type Lang, type TextKey } from "./lib/i18n";
 import { Segmented } from "@/components/ui/segmented";
+import { cn } from "@/lib/utils";
 import DrillMode from "./components/DrillMode";
 import ConstantMode from "./components/ConstantMode";
 import { ModeSelect } from "./components/ModeSelect";
@@ -1582,6 +1583,10 @@ export default function App() {
         sliderRef.current.min = String(minMs);
         sliderRef.current.max = String(sliderMax);
         sliderRef.current.value = String(viewNowMs);
+        // 自前で描いている軸の「上端からつまみまで」の割合 (App.css の .timeline-slider)
+        const span = sliderMax - minMs;
+        const f = span > 0 ? Math.min(1, Math.max(0, (viewNowMs - minMs) / span)) : 1;
+        sliderRef.current.style.setProperty("--f", f.toFixed(4));
       }
 
       if (ctxRef.current && canvasRef.current) {
@@ -1845,13 +1850,13 @@ export default function App() {
       <div className="flex items-start gap-2 overflow-x-auto">
 
         {/* 左カラム: モード選択 + モード固有カード */}
-        <div className="flex flex-col gap-2 shrink-0 w-[160px]">
+        <div className="flex flex-col gap-2 shrink-0 w-[170px]">
           {/* モード選択 (modeSelect) は各モードのカードの一番上に置き、カードの見出しを兼ねる。
               選んだ時点でそのモードは「入力で開始」の状態になる (Start 操作は無い)。 */}
 
         {/* Free モード: 設定は無いので、どこを見ればよいかだけ案内する */}
         {appMode === "free" && (
-          <Card className="h-fit shrink-0 w-[160px]">
+          <Card className="h-fit shrink-0 w-[170px]">
             {modeSelect}
             <CardContent className="px-3 py-3">
               <p className="text-xs leading-relaxed text-muted-foreground">{t("freeHint")}</p>
@@ -1861,11 +1866,7 @@ export default function App() {
 
         {/* チャレンジモード */}
         {appMode === "challenge" && (
-        <Card className={`h-fit shrink-0 w-[160px] ${challengeState === "running"
-          ? (challengeInputType === "key"
-            ? "border-cyan-500/50 shadow-[0_0_8px_rgba(6,182,212,0.2)]"
-            : "border-orange-500/50 shadow-[0_0_8px_rgba(255,165,0,0.2)]")
-          : ""}`}>
+        <Card className="h-fit shrink-0 w-[170px]">
           {modeSelect}
           <CardContent className="px-3 py-3 flex flex-col gap-2 items-center">
             {/* 時間選択ボタン: 選択中の時間は常に強調。選び直すと「入力で開始」に戻る */}
@@ -1875,8 +1876,11 @@ export default function App() {
                 <Button
                   key={d}
                   size="sm"
-                  variant={challengeDuration === d ? "default" : "outline"}
-                  className="text-xs px-1 h-7"
+                  variant="outline"
+                  className={cn(
+                    "text-xs px-1 h-7",
+                    challengeDuration === d && "border-primary/55 bg-primary/20 text-primary-soft hover:bg-primary/25 hover:text-primary-soft",
+                  )}
                   disabled={challengeState === "running"}
                   onClick={() => {
                     setChallengeDuration(d);
@@ -2044,7 +2048,7 @@ export default function App() {
           min={0}
           defaultValue={0}
           onChange={onSliderChange}
-          className="cursor-pointer accent-primary shrink-0"
+          className="timeline-slider cursor-pointer shrink-0"
           style={{ writingMode: "vertical-lr", width: 28, height: CANVAS_H }}
         />
 

@@ -10,6 +10,9 @@
     --popover-foreground: 0 0% 93%;
     --primary: 217 91% 60%;
     --primary-foreground: 0 0% 100%;
+    --primary-soft: 217 91% 82%;
+    /* スライダーの進んだ分の色。半透明だと下地で色が変わるので不透明色で持つ */
+    --slider-fill: #233f6d;
     --secondary: 0 0% 15%;
     --secondary-foreground: 0 0% 80%;
     --muted: 0 0% 15%;
@@ -36,6 +39,7 @@
   --color-popover-foreground: hsl(var(--popover-foreground));
   --color-primary: hsl(var(--primary));
   --color-primary-foreground: hsl(var(--primary-foreground));
+  --color-primary-soft: hsl(var(--primary-soft));
   --color-secondary: hsl(var(--secondary));
   --color-secondary-foreground: hsl(var(--secondary-foreground));
   --color-muted: hsl(var(--muted));
@@ -59,4 +63,33 @@
     color: hsl(var(--foreground));
     font-family: monospace;
   }
+}
+
+/* タイムライン横の縦スライダー。ブラウザ標準の描画はホバー時や操作中に色が濃くなるので自前で描く。
+   --f は上端からつまみまでの割合 (0〜1)。描画ループが値と一緒に更新する。 */
+.timeline-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  --f: 1;
+}
+.timeline-slider::-webkit-slider-runnable-track {
+  width: 8px;
+  height: 100%;
+  border-radius: 4px;
+  /* つまみの中心は上下 8px ずつ内側を動くので、境目もそれに合わせる */
+  background: linear-gradient(
+    to bottom,
+    var(--slider-fill) calc(8px + (100% - 16px) * var(--f)),
+    #52525b calc(8px + (100% - 16px) * var(--f))
+  );
+}
+.timeline-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-left: -4px;
+  border-radius: 50%;
+  background: hsl(var(--primary));
 }

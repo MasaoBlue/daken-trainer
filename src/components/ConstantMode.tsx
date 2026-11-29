@@ -235,7 +235,7 @@ export default function ConstantMode({
   }
 
   return (
-    <Card className={cn("h-fit shrink-0 w-[160px]", locked && "border-blue-500/50 shadow-[0_0_8px_rgba(59,130,246,0.2)]")}>
+    <Card className="h-fit shrink-0 w-[170px]">
       {header}
       <CardContent className="px-3 py-3 flex flex-col gap-2">
         {/* 目的: 今の設定で何をすればよいかを 1 文で */}
@@ -272,14 +272,12 @@ export default function ConstantMode({
 
         {/* 判定 (許容幅) */}
         <div className="flex flex-col gap-1">
-          <span className="text-xs text-muted-foreground flex justify-between">
-            <span>{t("level")}</span>
-            {/* % は目標間隔に対する割合。実際の ms 範囲はグラフの許容ラインで示す */}
-            <span className="tabular-nums">±{Math.round(level.ratio * 100)}%</span>
-          </span>
+          <span className="text-xs text-muted-foreground">{t("level")}</span>
+          {/* % は目標間隔に対する割合。実際の ms 範囲はグラフの許容ラインで示す。狭い順に並べる */}
           <Segmented
-            options={CONSTANT_LEVELS.map(l => l.id)}
+            options={CONSTANT_LEVELS.map(l => l.id).reverse()}
             value={level.id}
+            label={(id) => `±${Math.round((CONSTANT_LEVELS.find(l => l.id === id)?.ratio ?? 0) * 100)}%`}
             disabled={locked}
             onChange={(id) => {
               const next = CONSTANT_LEVELS.find(l => l.id === id);
