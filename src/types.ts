@@ -48,6 +48,10 @@ export interface ScrInfo {
   noteDivision: number | null;    // 最も近い音符 (16 = 16分)
   avgIntervalMs: number | null;
   avgNoteDivision: number | null;
+  // 向きごとの平均間隔 (その向きの入力が入るまでの間隔の平均。グラフのバーの色と対応する)。
+  // 押し / 引きへの読み替えは表示側で 1P / 2P に応じて行う
+  avgNegMs: number | null;        // ↶ (dir < 0)
+  avgPosMs: number | null;        // ↷ (dir > 0)
 }
 
 export interface IntervalEntry {

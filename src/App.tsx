@@ -96,7 +96,6 @@ function drawTimeline(
   realNowMs: number,
   isLive: boolean,
   width: number,
-  scrCount: number,
   gridMode: GridMode,
   bpm: number,
   scrSessions: ReadonlyArray<{ originMs: number; lastInputMs: number }>,
@@ -146,10 +145,6 @@ function drawTimeline(
     ctx.textAlign = "center";
     ctx.fillStyle = "#ccc"; ctx.font = "bold 11px monospace";
     ctx.fillText(lane.label, x + lane.w / 2, HEADER_H - 4);
-    if (lane.id === "SCR" && scrCount > 0) {
-      ctx.fillStyle = "#ff0"; ctx.font = "bold 14px monospace";
-      ctx.fillText(String(scrCount), x + lane.w / 2, HEADER_H - 20);
-    }
     ctx.textAlign = "left";
     if (!ch) continue;
     const pad = Math.max(2, Math.floor(lane.w * 0.06));
@@ -759,7 +754,7 @@ export default function App() {
   // SCR/KEY どちらでも graphLane に一致した入力でのみ更新される。
   const [inputInfo, setInputInfo] = useState<ScrInfo>({
     count: 0, intervalMs: null, estimatedBpm: null, offsetMs: null, noteDivision: null,
-    avgIntervalMs: null, avgNoteDivision: null,
+    avgIntervalMs: null, avgNoteDivision: null, avgNegMs: null, avgPosMs: null,
   });
   const [inputActive, setInputActive] = useState(false);
   const scrIntervalHistRef  = useRef<number[]>([]);
@@ -843,6 +838,8 @@ export default function App() {
   const graphLanePrevTimeRef = useRef<number | null>(null);
   const graphLaneLastEventTimeRef = useRef<number>(-Infinity);
   const graphLaneIntervalsRef = useRef<number[]>([]);
+  // 向きごとの間隔の合計と件数 (押し / 引きの平均用)。graphLaneIntervalsRef と同じ範囲で集計する
+  const graphLaneDirStatsRef = useRef({ negSum: 0, negN: 0, posSum: 0, posN: 0 });
   // 1枚目の方向 (SCR でのみ意味がある。KEY は 0)
   const graphLaneFirstDirRef = useRef(0);
 
@@ -1122,7 +1119,7 @@ export default function App() {
     challengeBarEndIdx.current = 0;
     setInputInfo({
       count: 0, intervalMs: null, estimatedBpm: null, offsetMs: null,
-      noteDivision: null, avgIntervalMs: null, avgNoteDivision: null,
+      noteDivision: null, avgIntervalMs: null, avgNoteDivision: null, avgNegMs: null, avgPosMs: null,
     });
     setInputActive(false);
   }, []);
@@ -1214,6 +1211,7 @@ export default function App() {
         if (graphLaneCountRef.current === 0) {
           graphLaneFirstDirRef.current = dir;
           graphLaneIntervalsRef.current = [];
+          graphLaneDirStatsRef.current = { negSum: 0, negN: 0, posSum: 0, posN: 0 };
           if (challengeStateRef.current !== "running") {
             intervalHistoryRef.current = [{ ms: 0, dir }];
             challengeBarStartIdx.current = 0;
@@ -1252,6 +1250,9 @@ export default function App() {
           graphLaneIntervalsRef.current.push(intervalMs);
           const sum = graphLaneIntervalsRef.current.reduce((s, v) => s + v, 0);
           avgIntervalMs = Math.round(sum / graphLaneIntervalsRef.current.length);
+          const ds = graphLaneDirStatsRef.current;
+          if (dir < 0) { ds.negSum += intervalMs; ds.negN += 1; }
+          else if (dir > 0) { ds.posSum += intervalMs; ds.posN += 1; }
 
           for (const cb of graphLaneIntervalCallbacks.current) cb(intervalMs, dir);
 
@@ -1288,7 +1289,12 @@ export default function App() {
         // addedDummy は使ってないので警告抑制
         void addedDummy;
         graphLanePrevTimeRef.current = nowJs;
-        setInputInfo({ count: graphLaneCountRef.current, intervalMs, estimatedBpm, offsetMs, noteDivision, avgIntervalMs, avgNoteDivision });
+        const dirStats = graphLaneDirStatsRef.current;
+        setInputInfo({
+          count: graphLaneCountRef.current, intervalMs, estimatedBpm, offsetMs, noteDivision, avgIntervalMs, avgNoteDivision,
+          avgNegMs: dirStats.negN > 0 ? Math.round(dirStats.negSum / dirStats.negN) : null,
+          avgPosMs: dirStats.posN > 0 ? Math.round(dirStats.posSum / dirStats.posN) : null,
+        });
         setInputActive(true);
       };
 
@@ -1362,6 +1368,9 @@ export default function App() {
           setChallengeScrCount(challengeScrCountRef.current);
         }
 
+        // Free モードでは、最後に入力されたレーンをグラフの対象にする
+        if (appModeRef.current === "free") switchGraphLane("SCR");
+
         // === graphLane 処理 (現 graphLane が SCR ならここで反映される) ===
         handleGraphLaneInput("SCR", dir);
 
@@ -1411,6 +1420,8 @@ export default function App() {
             challengeKeyCountRef.current += 1;
             setChallengeKeyCount(challengeKeyCountRef.current);
           }
+          // Free モードでは、最後に入力されたレーンをグラフの対象にする
+          if (appModeRef.current === "free") switchGraphLane(resolved.laneId);
           // graphLane が一致するならグラフ・Input Info を更新
           handleGraphLaneInput(resolved.laneId, 0);
           // ready 状態の Constant モード等が最初の入力をフックする経路
@@ -1638,7 +1649,7 @@ export default function App() {
           ? (challengeInputTypeRef.current === "key" ? challengeKeyLabelRef.current : challengeInputTypeRef.current === "scr" ? "SCR" : null)
           : null;
         drawTimeline(ctxRef.current, channelsRef.current, viewNowMs, nowMs, pb.mode === "live",
-          canvasRef.current.width, scrCountRef.current, gridModeRef.current, bpmRef.current,
+          canvasRef.current.width, gridModeRef.current, bpmRef.current,
           scrSessionsRef.current, orderedLanes,
           greenNumRef.current * 1000 / 600, cRange, activeLane, gridSubRef.current);
       }
@@ -1889,13 +1900,10 @@ export default function App() {
           {/* モード選択 (modeSelect) は各モードのカードの一番上に置き、カードの見出しを兼ねる。
               選んだ時点でそのモードは「入力で開始」の状態になる (Start 操作は無い)。 */}
 
-        {/* Free モード: 設定は無いので、どこを見ればよいかだけ案内する */}
+        {/* Free モード: 設定は無いので、モード選択だけを置く */}
         {appMode === "free" && (
           <Card className="h-fit shrink-0 w-[170px]">
             {modeSelect}
-            <CardContent className="px-3 py-3">
-              <p className="text-xs leading-relaxed text-muted-foreground">{t("freeHint")}</p>
-            </CardContent>
           </Card>
         )}
 
@@ -2306,35 +2314,6 @@ export default function App() {
             </div>
           </CardContent>
         </Card>
-
-        {/* SCR 情報パネル */}
-        <Card className="h-fit min-w-24">
-          <CardHeader className="pb-2 pt-3 px-3">
-            <CardTitle className="text-xs text-muted-foreground">{t("inputInfo")}</CardTitle>
-          </CardHeader>
-          <CardContent className="px-3 pb-3 flex flex-col gap-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs text-muted-foreground">{t("infoCount")}</span>
-              <span className={`text-sm font-bold tabular-nums ${inputInfo.count > 0 ? "text-yellow-300" : "text-muted"}`}>
-                {inputInfo.count > 0 ? inputInfo.count : "—"}
-              </span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-xs text-muted-foreground">{t("infoInterval")}</span>
-              <span className={`text-xs tabular-nums font-mono ${inputActive ? "text-white" : "text-zinc-400"}`}>
-                <span className="inline-block w-10 text-right">{inputInfo.intervalMs !== null ? `${inputInfo.intervalMs}ms` : "—"}</span>
-                <span className="inline-block w-16 text-right">{inputInfo.noteDivision !== null ? `(${t("noteApprox", { d: inputInfo.noteDivision })})` : ""}</span>
-              </span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-xs text-muted-foreground">{t("infoAvg")}</span>
-              <span className={`text-xs tabular-nums font-mono ${inputActive ? "text-white" : "text-zinc-400"}`}>
-                <span className="inline-block w-10 text-right">{inputInfo.avgIntervalMs !== null ? `${inputInfo.avgIntervalMs}ms` : "—"}</span>
-                <span className="inline-block w-16 text-right">{inputInfo.avgNoteDivision !== null ? `(${t("noteApprox", { d: inputInfo.avgNoteDivision })})` : ""}</span>
-              </span>
-            </div>
-          </CardContent>
-        </Card>
         </div>
       </div>
 
@@ -2344,7 +2323,7 @@ export default function App() {
         <CardHeader className="pb-1 pt-3 px-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
-              <CardTitle className="text-xs text-muted-foreground">{t("inputSpeed")}</CardTitle>
+              <CardTitle className="text-xs text-muted-foreground">{t("input")}</CardTitle>
               {/* 手動レーン切替 (Free モード時のみ。Challenge/Constant は自動検出) */}
               {appMode === "free" && (
                 <Select
@@ -2414,8 +2393,47 @@ export default function App() {
             </div>
           </div>
         </CardHeader>
-        <CardContent className="px-3 pb-3">
-          <div className="relative">
+        <CardContent className="px-3 pb-3 flex">
+          {/* 入力情報 (グラフと同じ入力の結果なので同じ欄に置く)。行数は固定で、値が無いときは「—」 */}
+          <div className="w-[146px] shrink-0 pr-3 mr-1 border-r border-border flex flex-col gap-1.5">
+            <div className="flex items-baseline justify-between">
+              <span className="text-xs text-muted-foreground">{t("infoCount")}</span>
+              <span className={`text-2xl leading-none font-bold tabular-nums ${inputInfo.count > 0 ? "text-yellow-300" : "text-muted"}`}>
+                {inputInfo.count > 0 ? inputInfo.count : "—"}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-xs text-muted-foreground">{t("infoInterval")}</span>
+              <span className={`text-xs tabular-nums font-mono ${inputActive ? "text-white" : "text-zinc-400"}`}>
+                {inputInfo.intervalMs !== null ? `${inputInfo.intervalMs}ms` : "—"}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-xs text-muted-foreground">{t("infoAvg")}</span>
+              <span className={`text-xs tabular-nums font-mono ${inputActive ? "text-white" : "text-zinc-400"}`}>
+                {inputInfo.avgIntervalMs !== null ? `${inputInfo.avgIntervalMs}ms` : "—"}
+              </span>
+            </div>
+            {/* 押し / 引きの平均。色見本がグラフの凡例を兼ねる。押しを先に並べる
+                (1P は ↶ = -1 が押し、2P は ↷ = +1 が押し)。鍵盤には押し引きが無いので値は「—」 */}
+            <div className="flex flex-col gap-1.5 border-t border-border pt-1.5">
+              {(side === "1P" ? [-1, 1] : [1, -1]).map((dir, i) => {
+                const v = graphLane !== "SCR" ? null : dir < 0 ? inputInfo.avgNegMs : inputInfo.avgPosMs;
+                return (
+                  <div key={dir} className="flex items-center justify-between">
+                    <span className="flex items-center gap-1 text-xs text-muted-foreground">
+                      <span className="w-2.5 h-1 shrink-0" style={{ background: laneAccentColor("SCR", dir, side) }} />
+                      {t(i === 0 ? "scrPushAvg" : "scrPullAvg")}
+                    </span>
+                    <span className={`text-xs tabular-nums font-mono ${inputActive ? "text-white" : "text-zinc-400"}`}>
+                      {v !== null ? `${v}ms` : "—"}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+          <div className="relative flex-1 min-w-0">
             <div
               className="relative overflow-x-auto"
               ref={chartContainerRef}
