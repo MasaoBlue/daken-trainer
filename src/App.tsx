@@ -2415,10 +2415,12 @@ export default function App() {
               </span>
             </div>
             {/* 押し / 引きの平均。色見本がグラフの凡例を兼ねる。押しを先に並べる
-                (1P は ↶ = -1 が押し、2P は ↷ = +1 が押し)。鍵盤には押し引きが無いので値は「—」 */}
+                (1P は ↶ = -1 が押し、2P は ↷ = +1 が押し)。鍵盤には押し引きが無いので Scratch のときだけ出す。
+                欄の高さはグラフの高さで決まるので、出し入れしてもカードの高さは変わらない */}
+            {graphLane === "SCR" && (
             <div className="flex flex-col gap-1.5 border-t border-border pt-1.5">
               {(side === "1P" ? [-1, 1] : [1, -1]).map((dir, i) => {
-                const v = graphLane !== "SCR" ? null : dir < 0 ? inputInfo.avgNegMs : inputInfo.avgPosMs;
+                const v = dir < 0 ? inputInfo.avgNegMs : inputInfo.avgPosMs;
                 return (
                   <div key={dir} className="flex items-center justify-between">
                     <span className="flex items-center gap-1 text-xs text-muted-foreground">
@@ -2432,6 +2434,7 @@ export default function App() {
                 );
               })}
             </div>
+            )}
           </div>
           <div className="relative flex-1 min-w-0">
             <div
