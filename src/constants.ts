@@ -83,13 +83,25 @@ export const LANE_DEFS: LaneDef[] = [
 //
 // - axisColorPos / axisColorNeg を持つレーン (SCR) は dir 符号で振り分け
 // - 持たないレーン (KEY*) は noteColor を返す (dir は無視)
-export function laneAccentColor(laneId: string, dir: number): string {
+// - 色は回転方向ではなく「押し / 引き」に付ける。2P は皿が右側にあり、同じ回転でも
+//   押し引きが逆になるので、色を入れ替える
+export function laneAccentColor(laneId: string, dir: number, side: "1P" | "2P"): string {
   const lane = LANE_DEFS.find(l => l.id === laneId);
   if (!lane) return "#ccc";
   if (lane.axisColorPos && lane.axisColorNeg) {
-    return dir > 0 ? lane.axisColorPos : lane.axisColorNeg;
+    return (dir > 0) !== (side === "2P") ? lane.axisColorPos : lane.axisColorNeg;
   }
   return lane.noteColor;
+}
+
+// タイムライン描画用のレーン定義。2P ではスクラッチを右端に置き、押し引きの色を入れ替える
+export function lanesForSide(side: "1P" | "2P"): LaneDef[] {
+  if (side === "1P") return LANE_DEFS;
+  const scr = LANE_DEFS.find(l => l.id === "SCR")!;
+  return [
+    ...LANE_DEFS.filter(l => l.id !== "SCR"),
+    { ...scr, axisColorPos: scr.axisColorNeg, axisColorNeg: scr.axisColorPos },
+  ];
 }
 
 // ---- キーコンフィグUI定義 --------------------------------------------------

@@ -68,6 +68,11 @@ const ja = {
 
   bindHint: "左クリック: 割り当て  右クリック: クリア",
   bindHelp: "左クリック: 入力待ち  |  右クリック: 割り当てクリア",
+  bindPrompt: "割り当てたいボタンやキーを入力してください",
+  bindWaiting: "入力待ち",
+  unbound: "未設定",
+  scrPush: "押し",
+  scrPull: "引き",
   phoenixWan: "PHOENIXWAN (axis を線形コントローラとして扱う)",
   clearAll: "全クリア",
   close: "閉じる",
@@ -137,6 +142,11 @@ const en: Record<TextKey, string> = {
 
   bindHint: "Left click: assign  Right click: clear",
   bindHelp: "Left click: wait for input  |  Right click: clear binding",
+  bindPrompt: "Press the button or key to assign",
+  bindWaiting: "Waiting",
+  unbound: "Not set",
+  scrPush: "Push",
+  scrPull: "Pull",
   phoenixWan: "PHOENIXWAN (treat the axis as a linear controller)",
   clearAll: "Clear all",
   close: "Close",

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
@@ -25,7 +25,7 @@ import type {
 import {
   CANVAS_H, HEADER_H, AXIS_TIMEOUT, SCR_INPUT_DEDUP_MS, SCR_RESET_MS, SPAN_RETAIN,
   CHART_BAR_W, CHART_W, CHART_H, CHART_PAD_L, GREEN_NUM_DEFAULT,
-  LANE_DEFS, KEY_DEFS, laneAccentColor,
+  LANE_DEFS, KEY_DEFS, laneAccentColor, lanesForSide,
   CONSTANT_DEFAULTS, normalizeConstantSettings, CHALLENGE_DURATIONS, CHALLENGE_DURATION_DEFAULT,
   CHART_MAX_MS_OPTIONS, CHART_MAX_MS_DEFAULT,
 } from "./constants";
@@ -55,10 +55,34 @@ function resolveChannel(
   return null;
 }
 
-function bindingLabel(b: Binding | null | undefined): string {
+// 割り当て名の表示。狭い欄で折り返すときは単語の切れ目 (LeftStickX+ → Left / Stick / X+) で
+// 折り返すよう、切れ目に <wbr> を挟む
+function bindingLabel(b: Binding | null | undefined): ReactNode {
   if (!b) return "—";
   const dir = b.direction === 1 ? "+" : b.direction === -1 ? "−" : "";
-  return `${b.id}${dir}`;
+  const parts = `${b.id}${dir}`.split(/(?<=[a-z])(?=[A-Z0-9])|(?<=[0-9])(?=[A-Z])/);
+  return parts.map((p, i) => <Fragment key={i}>{i > 0 && <wbr />}{p}</Fragment>);
+}
+
+// キー設定に出すノーツの色 (鍵盤の帯、スクラッチ外周の輪)。未設定の間は 30% に薄める。
+// 半透明にせず、ダイアログの地色 (zinc-900) と混ぜた不透明色で返す
+function dimNoteColor(color: string, hasBinding: boolean): string {
+  return hasBinding ? color : `color-mix(in srgb, ${color} 30%, #18181b)`;
+}
+
+// キー設定のボタンの見た目。状態は枠と面 (無彩色) だけで表し、色はノーツの色の表示に取っておく
+// - 入力待ち: 白い太枠 / 設定済: 実線の枠 + 面 / 未設定: 破線の枠、面なし
+// - どれかが入力待ちの間は、ほかのボタンを暗くする
+function bindSlotClass(isAssigning: boolean, hasBinding: boolean, otherAssigning: boolean): string {
+  return cn(
+    "flex flex-col items-center justify-center cursor-pointer select-none text-sm text-center border",
+    // 太枠は外側の影で足す。枠線の幅を変えると中身が 1px ずれて動いて見え、
+    // 内側に足すと枠線にぴったり付けたノーツ色の帯と重なる
+    isAssigning ? "border-white shadow-[0_0_0_1px_#fff] bg-[#3b3b41] text-white"
+      : hasBinding ? "border-[#6a6a70] bg-[#2b2b2f] text-foreground"
+      : "border-dashed border-[#56565c] bg-transparent text-[#7c7c84]",
+    otherAssigning && "opacity-65",
+  );
 }
 
 // ---- レーン定義 (constants.tsからimport) ------------------------------------
@@ -474,6 +498,7 @@ function drawBarChart(
   constantInfo: { targetMs: number; lowerMs: number; upperMs: number } | null,
   graphLaneId: string,
   barW: number,
+  side: "1P" | "2P",
 ) {
   ctx.clearRect(0, 0, w, h);
   ctx.fillStyle = "#111";
@@ -610,7 +635,7 @@ function drawBarChart(
     const barH = yBottom - yTop;
     // 上端アクセント色: SCR は方向別 (push/pull)、KEY は lane.noteColor (色定義は
     // constants.ts の laneAccentColor に集約済み)
-    const dirColor = laneAccentColor(graphLaneId, dir);
+    const dirColor = laneAccentColor(graphLaneId, dir, side);
 
     // バー間の 1px の隙間は、3px 以上の幅があるときだけ空ける (細いバーが消えないように)
     const slotW = barX(i + 1) - x;
@@ -1150,6 +1175,9 @@ export default function App() {
       const nowJs = performance.now() - startRef.current;
 
       if (assigningRef.current !== null) {
+        // 入力はウィンドウにフォーカスが無くても届くので、割り当てはフォーカスがある間だけ受け付ける
+        // (ほかのアプリを操作している間の入力で割り当てが変わらないように)
+        if (!document.hasFocus()) return;
         if (ev.kind === "ButtonUp") return;
         const target = assigningRef.current;
         const binding: Binding = ev.kind === "AxisMove"
@@ -1455,7 +1483,7 @@ export default function App() {
               : null;
             const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current);
             const linRange = computeLinRange(ci, chartMaxMsRef.current);
-            drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cbr, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW);
+            drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cbr, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW, sideRef.current);
           }
         }
       });
@@ -1599,9 +1627,7 @@ export default function App() {
       }
 
       if (ctxRef.current && canvasRef.current) {
-        const orderedLanes = sideRef.current === "2P"
-          ? [...LANE_DEFS.filter(l => l.id !== "SCR"), LANE_DEFS.find(l => l.id === "SCR")!]
-          : LANE_DEFS;
+        const orderedLanes = lanesForSide(sideRef.current);
         const crs = challengeStateRef.current;
         const cRange = crs === "running"
           ? { startMs: challengeStartRef.current, endMs: nowMs }
@@ -1636,7 +1662,7 @@ export default function App() {
         }
         const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current);
         const linRange = computeLinRange(ci, chartMaxMsRef.current);
-        drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cBarRange, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW);
+        drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cBarRange, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW, sideRef.current);
       }
       // チャレンジモード: タイマー更新
       if (challengeStateRef.current === "running") {
@@ -2429,7 +2455,7 @@ export default function App() {
                 >
                   <span className="text-muted-foreground">#{chartTooltip.idx}</span>
                   {graphLane === "SCR" && (
-                    <span style={{ color: laneAccentColor("SCR", chartTooltip.entry.dir) }} className="ml-2">
+                    <span style={{ color: laneAccentColor("SCR", chartTooltip.entry.dir, side) }} className="ml-2">
                       {chartTooltip.entry.dir > 0 ? "↷" : "↶"}
                     </span>
                   )}
@@ -2464,27 +2490,44 @@ export default function App() {
 
           <div className={`flex items-center gap-3 mt-2 justify-center ${side === "2P" ? "flex-row-reverse" : ""}`}>
             {/* スクラッチ円 */}
-            <div className="flex flex-col items-center gap-1">
-              <div className="w-[164px] h-[164px] rounded-full overflow-hidden border-2 border-border flex shrink-0">
+            {/* 外周の輪がノーツの色 (左半分 = ↶、右半分 = ↷。押し引きの色は 1P / 2P で入れ替わる)。
+                未設定の側は薄くする */}
+            <div
+              className="rounded-full p-[6px] shrink-0"
+              style={{ background: `linear-gradient(90deg, ${dimNoteColor(laneAccentColor("SCR", -1, side), !!keyConfig.SCR_NEG)} 0 50%, ${dimNoteColor(laneAccentColor("SCR", 1, side), !!keyConfig.SCR_POS)} 50% 100%)` }}
+            >
+              <div className="w-[176px] h-[176px] rounded-full bg-zinc-900 p-[3px] flex gap-0.5">
                 {(["SCR_NEG", "SCR_POS"] as const).map((target, idx) => {
                   const isAssigning = assigningTarget === target;
                   const hasBinding  = !!keyConfig[target];
+                  // 1P は ↶ が押し、2P は ↷ が押し
+                  const isPush = (target === "SCR_NEG") === (side === "1P");
                   return (
                     <div
                       key={target}
                       onClick={() => startAssigning(target)}
                       onContextMenu={(e) => { e.preventDefault(); clearBinding(target); }}
-                      className={[
-                        "flex flex-col items-center justify-center gap-0.5 w-1/2 h-full cursor-pointer select-none text-sm text-center",
-                        idx === 0 ? "border-r border-border" : "",
-                        isAssigning ? "bg-amber-950 text-primary"
-                          : hasBinding ? "bg-green-950 text-green-400"
-                          : "bg-card text-muted-foreground hover:bg-secondary",
-                      ].join(" ")}
+                      className={cn(
+                        bindSlotClass(isAssigning, hasBinding, assigningTarget !== null && !isAssigning),
+                        "flex-1 min-w-0 gap-0.5",
+                        // 中央側にも余白を取り、割り当て名の札が仕切りの枠線に触れないようにする
+                        idx === 0 ? "rounded-l-full pl-2 pr-1" : "rounded-r-full pr-2 pl-1",
+                      )}
                       title={t("bindHint")}
                     >
-                      <span className="text-2xl leading-none">{target === "SCR_NEG" ? "↶" : "↷"}</span>
-                      <span className="break-all w-full text-center px-1 leading-tight min-h-[2.5rem]">{bindingLabel(keyConfig[target])}</span>
+                      {/* ボタン名 (矢印 + 押し / 引き) はグレーの見出し、割り当て名は暗い札に白字で分ける */}
+                      <span className="flex items-center gap-1 text-[#9a9aa2]">
+                        <span className="text-xl leading-none">{target === "SCR_NEG" ? "↶" : "↷"}</span>
+                        <span className="text-xs">{t(isPush ? "scrPush" : "scrPull")}</span>
+                      </span>
+                      <span className={cn(
+                        "w-full text-xs leading-tight min-h-[2.5rem] flex items-center justify-center",
+                        isAssigning && !hasBinding && "motion-safe:animate-pulse",
+                      )}>
+                        <span className={cn("min-w-0 [overflow-wrap:anywhere]", hasBinding && "rounded-sm bg-black border border-white/25 px-0.5 py-px text-white")}>
+                          {hasBinding ? bindingLabel(keyConfig[target]) : t(isAssigning ? "bindWaiting" : "unbound")}
+                        </span>
+                      </span>
                     </div>
                   );
                 })}
@@ -2502,16 +2545,24 @@ export default function App() {
                       key={id}
                       onClick={() => startAssigning(id)}
                       onContextMenu={(e) => { e.preventDefault(); clearBinding(id); }}
-                      className={[
-                        "w-14 h-20 rounded flex flex-col items-center justify-center gap-0.5 cursor-pointer select-none text-sm",
-                        isAssigning ? "bg-amber-950 border-2 border-primary text-primary"
-                          : hasBinding ? "bg-green-950 border border-green-700 text-green-400"
-                          : "bg-secondary border border-border text-muted-foreground hover:bg-accent",
-                      ].join(" ")}
+                      className={cn(
+                        bindSlotClass(isAssigning, hasBinding, assigningTarget !== null && !isAssigning),
+                        "relative w-14 h-[84px] rounded gap-0.5 pb-[7px]",
+                      )}
                       title={t("bindHint")}
                     >
-                      <span className="font-bold text-base">{label}</span>
-                      <span className="break-all text-center px-0.5 leading-tight min-h-[2.5rem]">{bindingLabel(keyConfig[id])}</span>
+                      <span className="font-bold text-base text-[#9a9aa2]">{label}</span>
+                      <span className={cn(
+                        "w-full text-xs leading-tight min-h-[2.5rem] flex items-center justify-center",
+                        isAssigning && !hasBinding && "motion-safe:animate-pulse",
+                      )}>
+                        <span className={cn("min-w-0 [overflow-wrap:anywhere]", hasBinding && "rounded-sm bg-black border border-white/25 px-0.5 py-px text-white")}>
+                          {hasBinding ? bindingLabel(keyConfig[id]) : t(isAssigning ? "bindWaiting" : "unbound")}
+                        </span>
+                      </span>
+                      {/* 下端の帯がこのレーンのノーツの色。未設定の間は薄くする。
+                          枠線のすぐ内側にぴったり付ける (下の角は枠の内側の丸みに合わせる) */}
+                      <span className="absolute inset-x-0 bottom-0 h-[7px] rounded-b-[3px]" style={{ background: dimNoteColor(laneAccentColor(id, 1, side), hasBinding) }} />
                     </div>
                   );
                 })}
@@ -2525,16 +2576,24 @@ export default function App() {
                       key={id}
                       onClick={() => startAssigning(id)}
                       onContextMenu={(e) => { e.preventDefault(); clearBinding(id); }}
-                      className={[
-                        "w-14 h-20 rounded flex flex-col items-center justify-center gap-0.5 cursor-pointer select-none text-sm",
-                        isAssigning ? "bg-amber-950 border-2 border-primary text-primary"
-                          : hasBinding ? "bg-green-950 border border-green-700 text-green-400"
-                          : "bg-secondary border border-border text-muted-foreground hover:bg-accent",
-                      ].join(" ")}
+                      className={cn(
+                        bindSlotClass(isAssigning, hasBinding, assigningTarget !== null && !isAssigning),
+                        "relative w-14 h-[84px] rounded gap-0.5 pb-[7px]",
+                      )}
                       title={t("bindHint")}
                     >
-                      <span className="font-bold text-base">{label}</span>
-                      <span className="break-all text-center px-0.5 leading-tight min-h-[2.5rem]">{bindingLabel(keyConfig[id])}</span>
+                      <span className="font-bold text-base text-[#9a9aa2]">{label}</span>
+                      <span className={cn(
+                        "w-full text-xs leading-tight min-h-[2.5rem] flex items-center justify-center",
+                        isAssigning && !hasBinding && "motion-safe:animate-pulse",
+                      )}>
+                        <span className={cn("min-w-0 [overflow-wrap:anywhere]", hasBinding && "rounded-sm bg-black border border-white/25 px-0.5 py-px text-white")}>
+                          {hasBinding ? bindingLabel(keyConfig[id]) : t(isAssigning ? "bindWaiting" : "unbound")}
+                        </span>
+                      </span>
+                      {/* 下端の帯がこのレーンのノーツの色。未設定の間は薄くする。
+                          枠線のすぐ内側にぴったり付ける (下の角は枠の内側の丸みに合わせる) */}
+                      <span className="absolute inset-x-0 bottom-0 h-[7px] rounded-b-[3px]" style={{ background: dimNoteColor(laneAccentColor(id, 1, side), hasBinding) }} />
                     </div>
                   );
                 })}
@@ -2543,7 +2602,7 @@ export default function App() {
           </div>
 
           <p className="text-sm text-muted-foreground mt-1 text-center">
-            {t("bindHelp")}
+            {t(assigningTarget ? "bindPrompt" : "bindHelp")}
           </p>
 
           <div className="flex items-center gap-2 mt-2 border-t border-border pt-2">
