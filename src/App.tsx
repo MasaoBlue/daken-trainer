@@ -26,7 +26,7 @@ import {
   CANVAS_H, HEADER_H, AXIS_TIMEOUT, SCR_INPUT_DEDUP_MS, SCR_RESET_MS, SPAN_RETAIN,
   CHART_BAR_W, CHART_W, CHART_H, CHART_PAD_L, GREEN_NUM_DEFAULT,
   LANE_DEFS, KEY_DEFS, laneAccentColor, lanesForSide,
-  SUSTAIN_DEFAULTS, normalizeSustainSettings, resolveSustainLimitMs, roundMs, fmtMs,
+  FREE_TARGET_DIVS, SUSTAIN_DEFAULTS, normalizeSustainSettings, resolveSustainLimitMs, roundMs, fmtMs,
   CONSTANT_DEFAULTS, normalizeConstantSettings, CHALLENGE_DURATIONS, CHALLENGE_DURATION_DEFAULT,
   CHART_MAX_MS_OPTIONS, CHART_MAX_MS_DEFAULT,
 } from "./constants";
@@ -36,6 +36,7 @@ import { detectLang, makeT, type Lang, type TextKey } from "./lib/i18n";
 import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import DrillMode from "./components/DrillMode";
+import { emphasize } from "@/lib/emphasize";
 import ConstantMode from "./components/ConstantMode";
 import SustainMode from "./components/SustainMode";
 import { ModeSelect } from "./components/ModeSelect";
@@ -314,8 +315,16 @@ const CHART_SCALES: ReadonlyArray<ChartScale> = ["linear", "log"];
 // グラフに引く目安の線。
 // - Constant: 目標 (targetMs) と許容範囲の上下 (lowerMs / upperMs) の 3 本
 // - Sustain: 間隔の上限の 1 本だけ (limitOnly。3 つの値はすべて上限 ms)
+// - Free: 目標線の 1 本だけ (targetOnly。3 つの値はすべて目標 ms)。縦軸は拡大しない
 // goalCount は目標回数 (∞ のときは null)。横軸のその回数の位置に目印を出す
-type ChartGuide = { targetMs: number; lowerMs: number; upperMs: number; limitOnly?: boolean; goalCount: number | null };
+type ChartGuide = {
+  targetMs: number; lowerMs: number; upperMs: number;
+  limitOnly?: boolean; targetOnly?: boolean; goalCount: number | null;
+};
+
+// 平均の線 (数値欄の「平均間隔」「押し 平均」「引き 平均」にマウスを乗せている間だけ出す)。
+// dimAll: 入力の線と点をすべて薄くするか (全体の平均のとき。押し / 引きのときは、その向きの強調に任せる)
+type ChartAvgLine = { ms: number; color: string; dimAll: boolean };
 
 // Constant は target+許容ライン、Sustain は上限ラインの情報を返す。それ以外のモードは null
 function computeConstantInfo(
@@ -325,7 +334,13 @@ function computeConstantInfo(
   thresholdRatio: number,
   sustainLimitMs: number | null,
   goalCount: number | null,
+  freeTargetDiv: number | null,
 ): ChartGuide | null {
+  if (appMode === "free") {
+    if (freeTargetDiv === null || bpm <= 0) return null;
+    const ms = 60000 / bpm / (freeTargetDiv / 4);
+    return { targetMs: ms, lowerMs: ms, upperMs: ms, targetOnly: true, goalCount: null };
+  }
   if (appMode === "sustain") {
     return sustainLimitMs !== null
       ? { targetMs: sustainLimitMs, lowerMs: sustainLimitMs, upperMs: sustainLimitMs, limitOnly: true, goalCount }
@@ -356,7 +371,7 @@ function computeLinRange(
     // (線を越えたバーの伸びと、届かなかったバーの両方が読める)
     return { minMs: 0, maxMs: Math.max(20, Math.ceil(constantInfo.targetMs * 1.5 / 10) * 10) };
   }
-  if (constantInfo !== null) {
+  if (constantInfo !== null && !constantInfo.targetOnly) {
     const halfThresholdMs = constantInfo.targetMs - constantInfo.lowerMs; // = target * ratio
     const halfRange = halfThresholdMs * 1.3; // ±30% の余白を持たせて threshold ラインの外側も見える
     return {
@@ -375,12 +390,16 @@ function drawYAxisLabels(
   scaleMode: "log" | "linear",
   linRange: { minMs: number; maxMs: number },
   constantInfo: ChartGuide | null,
+  // 平均の線を出している間は、その値を線と同じ色で出し、ほかの数字は薄くする
+  avgLine: ChartAvgLine | null,
 ) {
   const w = CHART_PAD_L;
   // 背景: バーや線が overlay 領域の裏に来ても透けないようマスク
   ctx.clearRect(0, 0, w, h);
   ctx.fillStyle = "#111";
   ctx.fillRect(0, 0, w, h);
+  const AXIS_DIM = 0.35;
+  if (avgLine) ctx.globalAlpha = AXIS_DIM;
 
   const PAD_T = 4;
   const PAD_B = 18;
@@ -420,7 +439,7 @@ function drawYAxisLabels(
       ctx.fillText(text, plotX - 6, y + 4);
       drawYTick(y, color);
     };
-    if (constantInfo && !constantInfo.limitOnly) {
+    if (constantInfo && !constantInfo.limitOnly && !constantInfo.targetOnly) {
       // Constant モード: 上下限 (オレンジ) と目標 (黄) のみ、小数表示
       drawLabel(constantInfo.lowerMs, "#f64", true);
       drawLabel(constantInfo.upperMs, "#f64", true);
@@ -430,15 +449,27 @@ function drawYAxisLabels(
       const TICK_STEP_MS = pickTickStep(linMaxMs - linMinMs);
       const TICK_COLOR = "#888";
       const firstTick = Math.ceil(linMinMs / TICK_STEP_MS) * TICK_STEP_MS;
-      // Sustain: 上限のラベルと重なる目盛りは出さない
-      const limitY = constantInfo ? msToY(constantInfo.targetMs) : null;
+      // Sustain の上限 / Free の目標線: そのラベルと重なる目盛りは出さない。
+      // Free の目標線は縦軸の範囲外になることがあり、そのときは線もラベルも出さない
+      const guideInRange = constantInfo !== null
+        && constantInfo.targetMs >= linMinMs && constantInfo.targetMs <= linMaxMs;
+      const limitY = constantInfo && guideInRange ? msToY(constantInfo.targetMs) : null;
       for (let ms = firstTick; ms <= linMaxMs; ms += TICK_STEP_MS) {
         if (ms === 0) continue; // 0 は線だけ出す (ラベルは出さない)
         if (limitY !== null && Math.abs(msToY(ms) - limitY) < 12) continue;
         drawLabel(ms, TICK_COLOR, false);
       }
       // Sustain モード: 上限 (オレンジ)。刻み指定で端数が出るときだけ小数表示
-      if (constantInfo) drawLabel(constantInfo.targetMs, "#f64", !Number.isInteger(constantInfo.targetMs));
+      // Free の基準線は白 (目標ではなく物差しなので、色は使わない)
+      if (constantInfo && guideInRange) {
+        drawLabel(constantInfo.targetMs, constantInfo.targetOnly ? "#e8e8e8" : "#f64", !Number.isInteger(constantInfo.targetMs));
+      }
+    }
+    // 平均の値 (薄くせずに出す)。間隔(ms) 表示のときだけ (刻み表示の軸は n分 なので ms は出さない)
+    if (avgLine && avgLine.ms >= linMinMs && avgLine.ms <= linMaxMs) {
+      ctx.globalAlpha = 1.0;
+      drawLabel(avgLine.ms, avgLine.color, true);
+      ctx.globalAlpha = AXIS_DIM;
     }
     // 単位 (ms): Y軸の最下端 (X軸ラベルと同じ高さ) に表示
     ctx.font = "bold 11px monospace";
@@ -483,6 +514,7 @@ function drawYAxisLabels(
     ctx.textAlign = "left";
     ctx.lineJoin = "miter";
   }
+  ctx.globalAlpha = 1.0;
 }
 
 // linear モードで使う Y軸 tick の刻み幅をレンジから決定 (5〜8 本になるよう)
@@ -524,6 +556,10 @@ function drawBarChart(
   graphLaneId: string,
   barW: number,
   side: "1P" | "2P",
+  // 強調する向き (dir の符号)。強調しないときは null
+  emphasisDir: number | null,
+  // 平均の線。出さないときは null
+  avgLine: ChartAvgLine | null,
 ) {
   ctx.clearRect(0, 0, w, h);
   ctx.fillStyle = "#111";
@@ -565,10 +601,19 @@ function drawBarChart(
 
   const count = intervals.length;
 
+  // 平均の線を出しているか (間隔(ms) 表示で縦軸の範囲外にあるときは出さない)。
+  // 出している間は、平均の線が読めるよう、Free の基準線を薄くする (guideDim)。
+  // 全体の平均のときは、入力の線・点も薄くする (avgDim)。押し / 引きの平均のときは、
+  // その向きの強調 (focus) が既に他を薄くしているので、重ねては薄くしない
+  const avgShown = avgLine !== null
+    && (scaleMode !== "linear" || (avgLine.ms >= linMinMs && avgLine.ms <= linMaxMs));
+  const guideDim = avgShown ? 0.4 : 1.0;
+  const avgDim = avgShown && avgLine.dimAll ? 0.4 : 1.0;
+
   // Y軸リファレンスライン (ラベルは drawYAxisLabels に分離)
   if (scaleMode === "linear") {
-    if (constantInfo === null || constantInfo.limitOnly) {
-      // 通常 linear (Sustain も同じ): tick はレンジに応じて適応的に
+    if (constantInfo === null || constantInfo.limitOnly || constantInfo.targetOnly) {
+      // 通常 linear (Sustain / Free の目標線ありも同じ): tick はレンジに応じて適応的に
       const TICK_STEP_MS = pickTickStep(linMaxMs - linMinMs);
       const TICK_COLOR = "#888";
       const firstTick = Math.ceil(linMinMs / TICK_STEP_MS) * TICK_STEP_MS;
@@ -626,6 +671,20 @@ function drawBarChart(
     if (constantInfo.limitOnly) {
       // Sustain: 上限の 1 本だけ (Constant の許容ラインと同じ色)。バーがこの線に届いていれば成功
       drawLine(constantInfo.targetMs, "#f64", [6, 4]);
+    } else if (constantInfo.targetOnly) {
+      // Free: 基準線の 1 本だけ。目標ではなく物差しなので、色は使わず白の細い実線にする
+      // (点線の目盛りや、入力のグレーの太線とは、明るさと線種で見分ける)。
+      // 間隔(ms) 表示で縦軸の範囲外にあるときは、端に張り付かせず出さない
+      const inRange = scaleMode !== "linear"
+        || (constantInfo.targetMs >= linMinMs && constantInfo.targetMs <= linMaxMs);
+      if (inRange) {
+        const y = msToY(constantInfo.targetMs) + 0.5;
+        ctx.strokeStyle = "#e8e8e8";
+        ctx.lineWidth = 1;
+        ctx.globalAlpha = guideDim;
+        ctx.beginPath(); ctx.moveTo(plotX, y); ctx.lineTo(w, y); ctx.stroke();
+        ctx.globalAlpha = 1.0;
+      }
     } else {
       // 上下限: オレンジ点線
       drawLine(constantInfo.lowerMs, "#f64", [6, 4]);
@@ -643,46 +702,91 @@ function drawBarChart(
   ctx.lineTo(w, PAD_T + plotH + 0.5);
   ctx.stroke();
 
-  // バー描画（左から並べる、最新が右端）
-  // 棒の色: 本体は無彩色 (グレースケール) にして、意味のある色
-  // (上端の押し/引きの方向色、Constant の目標・許容ライン) だけが目立つようにする。
-  // グラデーションは「グラフ全高基準で固定」: 上端(PAD_T)=明るいグレー、下端=暗いグレー
-  // → 同じ高さのピクセルは常に同じ色。長いバーほど上部の明るい領域まで伸びる
-  // 上端の方向色の高さ。全体表示でバーが細くなっても方向色が読めるよう、高さは標準幅基準で固定
-  const DIR_INDICATOR_H = Math.max(1, Math.floor(CHART_BAR_W * 0.4));
-  // バー i の左端 X。全体表示では barW が小数になるので、整数に丸めて輪郭をぼかさない
-  const barX = (i: number) => plotX + Math.round(i * barW);
-  const yBottomAll = PAD_T + plotH;
-  const barGrad = ctx.createLinearGradient(0, PAD_T, 0, yBottomAll);
-  barGrad.addColorStop(0, "rgb(140,140,140)"); // 上端=明るいグレー
-  barGrad.addColorStop(1, "rgb(64,64,64)");    // 下端=暗いグレー
-  // 左詰めで配置（右端は固定幅内に収まる）
-  for (let i = 0; i < count; i++) {
-    const { ms, dir } = intervals[i];
-    const x = barX(i);
-    const yBottom = yBottomAll;
-    const yTop = Math.min(Math.max(PAD_T, msToY(ms)), yBottom - DIR_INDICATOR_H);
-    const barH = yBottom - yTop;
-    // 上端アクセント色: SCR は方向別 (push/pull)、KEY は lane.noteColor (色定義は
-    // constants.ts の laneAccentColor に集約済み)
-    const dirColor = laneAccentColor(graphLaneId, dir, side);
-
-    // バー間の 1px の隙間は、3px 以上の幅があるときだけ空ける (細いバーが消えないように)
-    const slotW = barX(i + 1) - x;
-    const bx = x, bw = Math.max(1, slotW >= 3 ? slotW - 1 : slotW);
-    if (ms === 0) {
-      // 1枚目（intervalなし）: 縦幅100%・方向色のみ
-      ctx.fillStyle = dirColor;
-      ctx.globalAlpha = 0.6;
-      ctx.fillRect(bx, PAD_T, bw, plotH);
-      ctx.globalAlpha = 1.0;
-    } else {
-      // 上端: 方向インジケータ
-      ctx.fillStyle = dirColor;
-      ctx.fillRect(bx, yTop, bw, DIR_INDICATOR_H);
-      ctx.fillStyle = barGrad;
-      ctx.fillRect(bx, yTop + DIR_INDICATOR_H, bw, barH - DIR_INDICATOR_H);
+  // 入力の描画（左から並べる、最新が右端）
+  // 主役の線は無彩色 (グレー) にして、意味のある色
+  // (押し/引きの色、Constant の目標・許容ライン) だけが目立つようにする。
+  // 折れ線で描く (入力 1 回ぶんの横幅 barW の中央に点を置く)。
+  // - 主役: 全部の入力を順番につなぐ太いグレーの線 (全体の推移を見る)
+  // - 補助: 押しだけ / 引きだけをそれぞれつなぐ、細く薄い色の線 (押し引きの片寄りに気づくため)。
+  //   鍵盤には押し引きが無いので出さない
+  // - 各入力の点: 押し / 引きの色 (鍵盤はレーンの色)
+  // 間隔を持たない入力 (ms: 0 = 連続の 1 回目) は点を打たず、縦の細い線で「開始」を示す。
+  // 線はそこで切る (Challenge 中に手を止めて入力し直した場合、前後をつながない)
+  const pointX = (i: number) => plotX + i * barW + barW / 2;
+  const strokeRuns = (include: (e: IntervalEntry) => boolean) => {
+    ctx.beginPath();
+    let penDown = false;
+    for (let i = 0; i < count; i++) {
+      const e = intervals[i];
+      if (e.ms === 0) { penDown = false; continue; }
+      if (!include(e)) continue;
+      const x = pointX(i), y = msToY(e.ms);
+      if (penDown) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+      penDown = true;
     }
+    ctx.stroke();
+  };
+  ctx.lineJoin = "round";
+  // 開始の目印
+  for (let i = 0; i < count; i++) {
+    if (intervals[i].ms !== 0) continue;
+    ctx.fillStyle = laneAccentColor(graphLaneId, intervals[i].dir, side);
+    ctx.globalAlpha = 0.6;
+    ctx.fillRect(Math.round(pointX(i)) - 1, PAD_T, 2, plotH);
+    ctx.globalAlpha = 1.0;
+  }
+  // 強調する向き (押し平均 / 引き平均の行にマウスを乗せている間)。
+  // その向きの線と点を濃く手前に出し、グレーの線と反対の向きは薄くする。鍵盤では無効
+  const focus = graphLaneId === "SCR" && emphasisDir !== null ? (emphasisDir > 0 ? 1 : -1) : null;
+  const isFocus = (dir: number) => focus !== null && (dir > 0) === (focus > 0);
+  const strokeDir = (d: number, alpha: number, width: number) => {
+    ctx.strokeStyle = laneAccentColor("SCR", d, side);
+    ctx.globalAlpha = alpha * avgDim;
+    ctx.lineWidth = width;
+    strokeRuns(e => (e.dir > 0) === (d > 0));
+    ctx.globalAlpha = 1.0;
+  };
+  // 補助: 押し / 引きそれぞれの線 (強調中は、強調しない向きだけをここで薄く描く)
+  if (graphLaneId === "SCR") {
+    for (const d of [-1, 1]) {
+      if (focus === null) strokeDir(d, 0.45, 1);
+      else if (!isFocus(d)) strokeDir(d, 0.2, 1);
+    }
+  }
+  // 主役: 全部をつなぐ線 (強調中は薄くする)
+  ctx.strokeStyle = "#707070";
+  ctx.lineWidth = 2;
+  ctx.globalAlpha = (focus === null ? 1.0 : 0.3) * avgDim;
+  strokeRuns(() => true);
+  ctx.globalAlpha = 1.0;
+  // 強調中の向きの線は、グレーの線より手前に濃く描く
+  if (focus !== null) strokeDir(focus, 1.0, 2);
+  // 各入力の点。全体表示で 1 回ぶんの幅が狭いときは小さくする。
+  // 強調中は、強調しない向きの点を先に薄く描き、強調する向きの点を最後に描く
+  const pointR = barW >= 6 ? 2 : 1.2;
+  for (const pass of focus === null ? [0] : [0, 1]) {
+    for (let i = 0; i < count; i++) {
+      const { ms, dir } = intervals[i];
+      if (ms === 0) continue;
+      if (focus !== null && isFocus(dir) !== (pass === 1)) continue;
+      ctx.fillStyle = laneAccentColor(graphLaneId, dir, side);
+      ctx.globalAlpha = (focus !== null && pass === 0 ? 0.3 : 1.0) * avgDim;
+      ctx.beginPath();
+      ctx.arc(pointX(i), msToY(ms), pointR, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.globalAlpha = 1.0;
+  // 平均の線 (数値欄の平均の行にマウスを乗せている間だけ)。点線で、一番手前に描く。
+  // 色は呼び出し側が決める: 全体の平均は明るいグレー (入力の線と同じ無彩色の仲間。
+  // 白の実線は Free の基準線)、押し / 引きの平均はその向きの色
+  if (avgShown && avgLine !== null) {
+    const y = msToY(avgLine.ms) + 0.5;
+    ctx.strokeStyle = avgLine.color;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([6, 3]);
+    ctx.beginPath(); ctx.moveTo(plotX, y); ctx.lineTo(w, y); ctx.stroke();
+    ctx.setLineDash([]);
   }
 
   // X軸ラベル（枚数）: 1, 10, 20, 30...
@@ -911,6 +1015,33 @@ export default function App() {
   const sustainSettingsRef = useRef<SustainSettings>(SUSTAIN_DEFAULTS);
   // 今のモードの目標回数 (Constant / Sustain で回数を選んでいるときだけ。∞ や他のモードは null)。
   // グラフの目印用に描画ループから読むので、描画のたびに最新値を入れる
+  // Free モードの、グラフの目標線の刻み (n分)。null = なし。ref は描画ループから読む用
+  const [freeTargetDiv, setFreeTargetDiv] = useState<number | null>(null);
+  const freeTargetDivRef = useRef<number | null>(null);
+  // グラフで強調する向き (押し平均 / 引き平均の行にマウスを乗せている間だけ dir の符号が入る)。
+  // グラフは毎フレーム描き直すので、ref に入れるだけで反映される
+  const chartEmphasisDirRef = useRef<number | null>(null);
+  // 「平均間隔」の行にマウスを乗せている間、グラフに平均の線を出す。
+  // 乗せている間も入力で平均は変わるので、値は描画のたびに最新を入れておく
+  const chartAvgHoverRef = useRef(false);
+  const latestInfoRef = useRef(inputInfo);
+  latestInfoRef.current = inputInfo;
+  // 今グラフに出す平均の線 (描画ループから呼ぶので ref だけを読む)。
+  // 「平均間隔」に乗せていれば全体の平均、「押し / 引き 平均」に乗せていればその向きの平均
+  const currentAvgLine = (): ChartAvgLine | null => {
+    const info = latestInfoRef.current;
+    if (chartAvgHoverRef.current) {
+      return info.avgIntervalMs !== null ? { ms: info.avgIntervalMs, color: "#c8c8c8", dimAll: true } : null;
+    }
+    const d = chartEmphasisDirRef.current;
+    if (d !== null && graphLaneRef.current === "SCR") {
+      const v = d < 0 ? info.avgNegMs : info.avgPosMs;
+      return v !== null ? { ms: v, color: laneAccentColor("SCR", d, sideRef.current), dimAll: false } : null;
+    }
+    return null;
+  };
+  // 縦軸の数字を最後に描いたときの平均の線 (変わったときだけ描き直す)
+  const axisAvgKeyRef = useRef("");
   const goalCountRef = useRef<number | null>(null);
   goalCountRef.current = appMode === "constant" ? constantSettings.targetCount
     : appMode === "sustain" ? sustainSettings.targetCount
@@ -1020,6 +1151,10 @@ export default function App() {
         setConstantSettings(cs);
         constantNoteDivRef.current = cs.noteDiv;
         constantThresholdRatioRef.current = cs.thresholdRatio;
+        // 旧 config.json には free が無いので、その場合は目標線なし
+        const savedTarget = FREE_TARGET_DIVS.find(d => d === config.modes.free?.targetNoteDiv) ?? null;
+        setFreeTargetDiv(savedTarget);
+        freeTargetDivRef.current = savedTarget;
         // 旧 config.json には sustain が無いので、その場合は既定値になる
         const ss = normalizeSustainSettings(config.modes.sustain);
         setSustainSettings(ss);
@@ -1122,11 +1257,13 @@ export default function App() {
   // scale / bpm / appMode / Constant 設定 が変わったら Y軸ラベル overlay を再描画
   useEffect(() => {
     if (axisCtxRef.current) {
-      const ci = computeConstantInfo(appMode, bpm, constantSettings.noteDiv, constantSettings.thresholdRatio, resolveSustainLimitMs(sustainSettings, bpm), null);
+      const ci = computeConstantInfo(appMode, bpm, constantSettings.noteDiv, constantSettings.thresholdRatio, resolveSustainLimitMs(sustainSettings, bpm), null, freeTargetDiv);
       const linRange = computeLinRange(ci, chartMaxMs);
-      drawYAxisLabels(axisCtxRef.current, CHART_H, bpm, chartScale, linRange, ci);
+      drawYAxisLabels(axisCtxRef.current, CHART_H, bpm, chartScale, linRange, ci, null);
+      // 平均の線を出している最中なら、描画ループが次のフレームで数字を描き直す
+      axisAvgKeyRef.current = "";
     }
-  }, [chartScale, chartMaxMs, bpm, appMode, constantSettings, sustainSettings]);
+  }, [chartScale, chartMaxMs, bpm, appMode, constantSettings, sustainSettings, freeTargetDiv]);
 
   // Constant の設定変更: state / 描画用 ref / config.json をまとめて更新
   const handleConstantSettingsChange = useCallback((s: ConstantSettings) => {
@@ -1541,9 +1678,10 @@ export default function App() {
     if (axisCanvasRef.current) {
       axisCtxRef.current = axisCanvasRef.current.getContext("2d");
       if (axisCtxRef.current) {
-        const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current, resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current), goalCountRef.current);
+        const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current, resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current), goalCountRef.current, freeTargetDivRef.current);
         const linRange = computeLinRange(ci, chartMaxMsRef.current);
-        drawYAxisLabels(axisCtxRef.current, CHART_H, bpmRef.current, chartScaleRef.current, linRange, ci);
+        drawYAxisLabels(axisCtxRef.current, CHART_H, bpmRef.current, chartScaleRef.current, linRange, ci, null);
+        axisAvgKeyRef.current = "";
       }
     }
     if (metroOnRef.current) {
@@ -1568,9 +1706,9 @@ export default function App() {
               : cs === "done"
               ? { startIdx: challengeBarStartIdx.current, endIdx: challengeBarEndIdx.current }
               : null;
-            const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current, resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current), goalCountRef.current);
+            const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current, resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current), goalCountRef.current, freeTargetDivRef.current);
             const linRange = computeLinRange(ci, chartMaxMsRef.current);
-            drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cbr, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW, sideRef.current);
+            drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cbr, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW, sideRef.current, chartEmphasisDirRef.current, currentAvgLine());
           }
         }
       });
@@ -1747,9 +1885,16 @@ export default function App() {
             chartContainerRef.current.scrollLeft = chartContainerRef.current.scrollWidth;
           }
         }
-        const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current, resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current), goalCountRef.current);
+        const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current, resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current), goalCountRef.current, freeTargetDivRef.current);
         const linRange = computeLinRange(ci, chartMaxMsRef.current);
-        drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cBarRange, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW, sideRef.current);
+        const avgLine = currentAvgLine();
+        drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cBarRange, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW, sideRef.current, chartEmphasisDirRef.current, avgLine);
+        // 縦軸の数字は別の canvas なので、平均の線の出し入れ・値の変化があったときだけ描き直す
+        const avgKey = avgLine ? `${avgLine.ms}|${avgLine.color}` : "";
+        if (avgKey !== axisAvgKeyRef.current && axisCtxRef.current) {
+          axisAvgKeyRef.current = avgKey;
+          drawYAxisLabels(axisCtxRef.current, CHART_H, bpmRef.current, chartScaleRef.current, linRange, ci, avgLine);
+        }
       }
       // チャレンジモード: タイマー更新
       if (challengeStateRef.current === "running") {
@@ -1982,6 +2127,35 @@ export default function App() {
             {modeSelect}
             <CardContent className="px-3 py-3">
               <p className="text-xs leading-relaxed text-muted-foreground">{t("freeDesc")}</p>
+              {/* グラフの目標線。選んだ刻み (n分) を BPM から ms に直した位置に線を引く */}
+              <div className="flex items-center justify-between border-t border-border mt-2 pt-2">
+                <span className="text-xs text-muted-foreground">{t("freeTarget")}</span>
+                <Select
+                  value={freeTargetDiv === null ? "none" : String(freeTargetDiv)}
+                  onValueChange={(v) => {
+                    const d = FREE_TARGET_DIVS.find(o => String(o) === v) ?? null;
+                    setFreeTargetDiv(d);
+                    freeTargetDivRef.current = d;
+                    updateConfig("modes", { free: { targetNoteDiv: d } });
+                  }}
+                >
+                  <SelectTrigger className="h-7 w-20 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none" className="text-xs">{t("none")}</SelectItem>
+                    {FREE_TARGET_DIVS.map(d => (
+                      <SelectItem key={d} value={String(d)} className="text-xs">{t("noteOpt", { d })}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              {/* 基準線が何 ms の位置かの説明 (「=」の手前で折る)。基準線なしのときは出さない */}
+              {freeTargetDiv !== null && bpm > 0 && (
+                <p className="whitespace-pre-line text-xs leading-relaxed text-muted-foreground mt-1.5">
+                  {emphasize(t("freeRefDesc", { bpm, div: freeTargetDiv, ms: Math.round(60000 / bpm / (freeTargetDiv / 4) * 10) / 10 }))}
+                </p>
+              )}
             </CardContent>
           </Card>
         )}
@@ -2508,7 +2682,11 @@ export default function App() {
                 {inputInfo.intervalMs !== null ? `${fmtMs(inputInfo.intervalMs)}ms` : "—"}
               </span>
             </div>
-            <div className="flex items-center justify-between">
+            <div
+              className="flex items-center justify-between cursor-default"
+              onMouseEnter={() => { chartAvgHoverRef.current = true; }}
+              onMouseLeave={() => { chartAvgHoverRef.current = false; }}
+            >
               <span className="text-xs text-muted-foreground">{t("infoAvg")}</span>
               <span className={`text-xs tabular-nums font-mono ${inputActive ? "text-white" : "text-zinc-400"}`}>
                 {inputInfo.avgIntervalMs !== null ? `${fmtMs(inputInfo.avgIntervalMs)}ms` : "—"}
@@ -2522,7 +2700,12 @@ export default function App() {
               {(side === "1P" ? [-1, 1] : [1, -1]).map((dir, i) => {
                 const v = dir < 0 ? inputInfo.avgNegMs : inputInfo.avgPosMs;
                 return (
-                  <div key={dir} className="flex items-center justify-between">
+                  <div
+                    key={dir}
+                    className="flex items-center justify-between cursor-default"
+                    onMouseEnter={() => { chartEmphasisDirRef.current = dir; }}
+                    onMouseLeave={() => { chartEmphasisDirRef.current = null; }}
+                  >
                     <span className="flex items-center gap-1 text-xs text-muted-foreground">
                       <span className="w-2.5 h-1 shrink-0" style={{ background: laneAccentColor("SCR", dir, side) }} />
                       {t(i === 0 ? "scrPushAvg" : "scrPullAvg")}

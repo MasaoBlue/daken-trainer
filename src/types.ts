@@ -171,6 +171,10 @@ export interface AppConfig {
   modes: {
     current: AppMode;
     // 各モード固有設定 (将来拡張枠として常設)
+    // 旧 config.json には free が無いので、読み込み側で「目標線なし」として扱う
+    free?: {
+      targetNoteDiv?: number | null; // グラフの目標線の刻み (n分)。null = なし
+    };
     challenge: {
       duration?: number; // 制限時間 (秒)
     };

@@ -17,6 +17,9 @@ const ja = {
   modeConstant: "一定の間隔をキープ",
   modeSustain: "一定以上の速度をキープ",
   freeDesc: "入力情報を表示します",
+  freeTarget: "基準線",
+  freeRefDesc: "BPM{bpm} の {div}分\n= [{ms}ms]",
+  none: "なし",
 
   promptStart: "入力で開始",
   promptRetry: "入力で再挑戦",
@@ -103,6 +106,9 @@ const en: Record<TextKey, string> = {
   modeConstant: "Keep a steady pace",
   modeSustain: "Keep up the speed",
   freeDesc: "Shows your input info",
+  freeTarget: "Reference line",
+  freeRefDesc: "1/{div} at BPM{bpm}\n= [{ms}ms]",
+  none: "None",
 
   promptStart: "Input to start",
   promptRetry: "Input to retry",
