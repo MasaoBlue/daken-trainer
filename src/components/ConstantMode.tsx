@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { Card, CardContent } from "@/components/ui/card";
 import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
+import { emphasize } from "@/lib/emphasize";
 import { signedMs, type TFn } from "@/lib/i18n";
 import { CONSTANT_LEVELS, CONSTANT_NOTE_DIVS, CONSTANT_TARGET_COUNTS } from "../constants";
 import type { ConstantResult, ConstantSettings, ConstantState } from "../types";
@@ -238,15 +239,6 @@ export default function ConstantMode({
     <Card className="h-fit shrink-0 w-[170px]">
       {header}
       <CardContent className="px-3 py-3 flex flex-col gap-2">
-        {/* 目的: 今の設定で何をすればよいかを 1 文で */}
-        <div className="text-xs leading-relaxed rounded-md bg-muted px-2 py-1.5 text-zinc-300">
-          {t("goalPrefix", { bpm, div: settings.noteDiv, ms: Math.round(targetForDisplay * 10) / 10 })}
-          <br />
-          <b className="text-white">
-            {endless ? t("goalEndless") : t("goalCount", { n: settings.targetCount ?? 0 })}
-          </b>
-        </div>
-
         {/* 音符 */}
         <div className="flex flex-col gap-1">
           <span className="text-xs text-muted-foreground">{t("note")}</span>
@@ -284,6 +276,17 @@ export default function ConstantMode({
               if (next) onSettingsChange({ ...settings, thresholdRatio: next.ratio });
             }}
           />
+        </div>
+
+        {/* 目的: 今の設定で何をすればよいかを 1 文で。
+            選択肢を選ぶ → 何に挑戦するかを確認する → 入力を始める、の順に上から読めるよう、選択肢の下に置く */}
+        <div className="whitespace-pre-line text-xs leading-relaxed rounded-md bg-muted px-2 py-1.5 text-zinc-300">
+          {/* 判定に効く数値 (目標の ms と許容誤差) だけを、選択中のボタンと同じ青の太字で強調する */}
+          {emphasize(t("goalPrefix", { bpm, div: settings.noteDiv, ms: Math.round(targetForDisplay * 10) / 10 }))}
+          <br />
+          {emphasize(t("goalTolerance", { pct: Math.round(level.ratio * 100) }))}
+          <br />
+          {endless ? t("goalEndless") : t("goalCount", { n: settings.targetCount ?? 0 })}
         </div>
 
         {/* 進捗 */}

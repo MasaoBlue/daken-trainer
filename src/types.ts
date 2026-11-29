@@ -117,9 +117,23 @@ export interface ConstantResult {
   avgIntervalMs: number | null;   // 成功 interval の平均
 }
 
+// ---- Sustain モード型 -----------------------------------------------------
+
+// 間隔の上限の決め方。note = BPM × 刻み / ms = 直接入力
+export type SustainLimitBy = "note" | "ms";
+
+// Sustain モードの設定 (App が保持し、config.json に保存する)。
+// 指定方法を切り替えても前の値が残るよう、刻みと ms は両方持つ
+export interface SustainSettings {
+  limitBy: SustainLimitBy;
+  noteDiv: ConstantNoteDiv;
+  limitMs: number;             // ms 直接入力のときの上限 (30〜300)
+  targetCount: number | null;  // 目標枚数。null = ∞ (何枚続くか)
+}
+
 // ---- 設定型 ----------------------------------------------------------------
 
-export type AppMode = "free" | "challenge" | "drill" | "constant";
+export type AppMode = "free" | "challenge" | "drill" | "constant" | "sustain";
 
 export interface AppConfig {
   version: number;
@@ -163,6 +177,13 @@ export interface AppConfig {
     constant: {
       thresholdRatio: number; // 許容比率 (EASY 0.30 / NORMAL 0.20 / HARD 0.10)
       noteDivision?: ConstantNoteDiv;
+      targetCount?: number | null; // null = ∞
+    };
+    // 旧 config.json には無いので、読み込み側 (normalizeSustainSettings) で既定値を補う
+    sustain?: {
+      limitBy?: SustainLimitBy;
+      noteDivision?: ConstantNoteDiv;
+      limitMs?: number;
       targetCount?: number | null; // null = ∞
     };
     drill: Record<string, never>;

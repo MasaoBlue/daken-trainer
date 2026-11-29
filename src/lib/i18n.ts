@@ -14,31 +14,40 @@ const ja = {
 
   modeFree: "自由入力",
   modeChallenge: "時間内に何回入力できるか",
-  modeConstant: "一定間隔で入力し続ける",
+  modeConstant: "一定の間隔をキープ",
+  modeSustain: "一定以上の速度をキープ",
+  freeDesc: "入力情報を表示します",
 
   promptStart: "入力で開始",
   promptRetry: "入力で再挑戦",
   promptKeep: "手を止めると次へ",
   reset: "リセット",
 
-  time: "時間",
-  scratches: "枚数",
-  presses: "打鍵数",
+  time: "制限時間",
+  scratches: "回数",
+  presses: "回数",
   perSec: "{v} 回/秒",
   avg: "平均 {ms}ms",
   tweetKey: "{dur}で{n}回キーを叩いたよ！",
   tweetScr: "{dur}で{n}回スクラッチしたよ！",
 
-  note: "刻み",
-  count: "枚数",
-  level: "許容範囲",
-  goalPrefix: "BPM{bpm} の {div}分（{ms}ms）で",
-  goalCount: "{n}枚 入力する",
-  goalEndless: "何枚続くか",
+  note: "刻み(n分)",
+  count: "回数",
+  level: "許容誤差",
+  // [ ] で囲んだ部分は判定に効く数値で、画面では強調して出す (splitEmphasis を参照)
+  // \n は改行位置 (「=」の手前で必ず折る)
+  goalPrefix: "BPM{bpm} の {div}分\n= [{ms}ms] を",
+  goalTolerance: "誤差 [±{pct}%] 以内で",
+  goalCount: "{n}回 入力する",
+  goalEndless: "何回続けられるか",
   avgDev: "平均ズレ",
   maxDev: "最大ズレ",
-  nth: "{n}枚目",
-  stoppedAt: "{n}枚で停止",
+  nth: "{n}回目",
+  stoppedAt: "{n}回で停止",
+
+  sustainLimit: "間隔の上限",
+  sustainGoalMs: "間隔 [{ms}ms] 以下で",
+  sustainGoalNote: "BPM{bpm} の {div}分\n= [{ms}ms] 以下で",
 
   settings: "設定",
   greenNum: "緑数字",
@@ -54,13 +63,14 @@ const ja = {
   noteApprox: "{d}分相当",
 
   input: "入力",
-  infoCount: "連続枚数",
+  infoCount: "連続回数",
   infoInterval: "間隔",
   infoAvg: "平均間隔",
   scrPushAvg: "押し 平均",
   scrPullAvg: "引き 平均",
   scaleMs: "間隔(ms)",
   scaleNote: "刻み(n分)",
+  chartStart: "開始",
   axisMax: "上限 {ms}ms",
   axisMaxLabel: "縦軸の上限",
   overflowScroll: "スクロール",
@@ -89,6 +99,8 @@ const en: Record<TextKey, string> = {
   modeFree: "Free input",
   modeChallenge: "Timed input count",
   modeConstant: "Keep a steady pace",
+  modeSustain: "Keep up the speed",
+  freeDesc: "Shows your input info",
 
   promptStart: "Input to start",
   promptRetry: "Input to retry",
@@ -106,13 +118,18 @@ const en: Record<TextKey, string> = {
   note: "Note value",
   count: "Count",
   level: "Tolerance",
-  goalPrefix: "Hold 1/{div} at BPM{bpm} ({ms}ms)",
+  goalPrefix: "Hold 1/{div} at BPM{bpm}\n= [{ms}ms]",
+  goalTolerance: "within [±{pct}%]",
   goalCount: "for {n} inputs",
   goalEndless: "as long as you can",
   avgDev: "Avg off",
   maxDev: "Max off",
   nth: "#{n}",
   stoppedAt: "Stopped at {n}",
+
+  sustainLimit: "Interval limit",
+  sustainGoalMs: "Stay within [{ms}ms]",
+  sustainGoalNote: "Stay within 1/{div} at BPM{bpm}\n= [{ms}ms]",
 
   settings: "Settings",
   greenNum: "Green No.",
@@ -135,6 +152,7 @@ const en: Record<TextKey, string> = {
   scrPullAvg: "Pull avg",
   scaleMs: "Interval (ms)",
   scaleNote: "Note value (1/n)",
+  chartStart: "Start",
   axisMax: "Max {ms}ms",
   axisMaxLabel: "Vertical axis maximum",
   overflowScroll: "Scroll",
@@ -162,13 +180,21 @@ export function makeT(lang: Lang): TFn {
     vars ? dict[key].replace(/\{(\w+)\}/g, (_, name: string) => String(vars[name] ?? "")) : dict[key];
 }
 
+// 文言中の [ ] で囲んだ部分を「強調する部分」として切り分ける。
+// 例: "誤差[±20%]以内で" → [{ text: "誤差", strong: false }, { text: "±20%", strong: true }, { text: "以内で", strong: false }]
+export function splitEmphasis(text: string): { text: string; strong: boolean }[] {
+  return text.split(/\[([^\]]*)\]/)
+    .map((part, i) => ({ text: part, strong: i % 2 === 1 }))
+    .filter(p => p.text !== "");
+}
+
 // 設定ファイルに言語が無いときの初期値 (OS / WebView のロケールから決める)
 export function detectLang(): Lang {
   return navigator.language.toLowerCase().startsWith("ja") ? "ja" : "en";
 }
 
-// ズレ量の符号付き表示 (例: +3ms / −12ms / ±0ms)
+// ズレ量の符号付き表示。小数第 1 位まで (例: +3.2ms / −12.0ms / ±0.0ms)
 export function signedMs(v: number): string {
-  const r = Math.round(v);
-  return `${r > 0 ? "+" : r < 0 ? "−" : "±"}${Math.abs(r)}ms`;
+  const r = Math.round(v * 10) / 10;
+  return `${r > 0 ? "+" : r < 0 ? "−" : "±"}${Math.abs(r).toFixed(1)}ms`;
 }

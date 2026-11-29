@@ -1,4 +1,4 @@
-import type { ConstantSettings, LaneDef } from "./types";
+import type { ConstantSettings, LaneDef, SustainSettings } from "./types";
 
 // ---- Constant モード -------------------------------------------------------
 
@@ -30,6 +30,46 @@ export function normalizeConstantSettings(raw: {
     thresholdRatio: level?.ratio ?? CONSTANT_DEFAULTS.thresholdRatio,
     targetCount: target !== undefined ? target : CONSTANT_DEFAULTS.targetCount,
   };
+}
+
+// ---- 間隔 (ms) の精度 ------------------------------------------------------
+// 間隔は小数第 1 位までで記録・判定・表示する。roundMs で丸めた値を持ち回り、
+// 表示は fmtMs で必ず 1 桁出す (例: 105 → "105.0"。桁数がそろい、数字が左右に動かない)
+export const roundMs = (v: number): number => Math.round(v * 10) / 10;
+export const fmtMs = (v: number): string => v.toFixed(1);
+
+// ---- Sustain モード --------------------------------------------------------
+
+// 刻みと目標枚数の選択肢は Constant と共通 (CONSTANT_NOTE_DIVS / CONSTANT_TARGET_COUNTS)
+export const SUSTAIN_LIMIT_BYS = ["note", "ms"] as const;
+// ms 直接入力の範囲
+export const SUSTAIN_LIMIT_MS_MIN = 30;
+export const SUSTAIN_LIMIT_MS_MAX = 300;
+
+export const SUSTAIN_DEFAULTS: SustainSettings = { limitBy: "ms", noteDiv: 16, limitMs: 150, targetCount: null };
+
+// config.json の値を現在の選択肢に丸める。旧 config.json には sustain 自体が無い
+export function normalizeSustainSettings(raw: {
+  limitBy?: string; noteDivision?: number; limitMs?: number; targetCount?: number | null;
+} | undefined): SustainSettings {
+  const limitBy = SUSTAIN_LIMIT_BYS.find(b => b === raw?.limitBy);
+  const noteDiv = CONSTANT_NOTE_DIVS.find(d => d === raw?.noteDivision);
+  const ms = raw?.limitMs;
+  const target = CONSTANT_TARGET_COUNTS.find(c => c === raw?.targetCount);
+  return {
+    limitBy: limitBy ?? SUSTAIN_DEFAULTS.limitBy,
+    noteDiv: noteDiv ?? SUSTAIN_DEFAULTS.noteDiv,
+    limitMs: typeof ms === "number" && isFinite(ms)
+      ? Math.min(SUSTAIN_LIMIT_MS_MAX, Math.max(SUSTAIN_LIMIT_MS_MIN, Math.round(ms)))
+      : SUSTAIN_DEFAULTS.limitMs,
+    targetCount: target !== undefined ? target : SUSTAIN_DEFAULTS.targetCount,
+  };
+}
+
+// 間隔の上限 (ms)。刻み指定のときは BPM から計算する。BPM が無効なら null
+export function resolveSustainLimitMs(s: SustainSettings, bpm: number): number | null {
+  if (s.limitBy === "ms") return s.limitMs;
+  return bpm > 0 ? 60000 / bpm / (s.noteDiv / 4) : null;
 }
 
 // ---- Challenge モード ------------------------------------------------------

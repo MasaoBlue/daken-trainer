@@ -20,12 +20,13 @@ import type {
   InputEvent, Binding, KeyConfig, Channel, LaneDef,
   GridMode, ScrInfo, IntervalEntry, ChallengeState,
   AppConfig, AppMode, AppRecords, ChallengeRecord, DrillResult, RapidPressResult, ConstantResult,
-  ConstantNoteDiv, ConstantSettings,
+  ConstantNoteDiv, ConstantSettings, SustainSettings,
 } from "./types";
 import {
   CANVAS_H, HEADER_H, AXIS_TIMEOUT, SCR_INPUT_DEDUP_MS, SCR_RESET_MS, SPAN_RETAIN,
   CHART_BAR_W, CHART_W, CHART_H, CHART_PAD_L, GREEN_NUM_DEFAULT,
   LANE_DEFS, KEY_DEFS, laneAccentColor, lanesForSide,
+  SUSTAIN_DEFAULTS, normalizeSustainSettings, resolveSustainLimitMs, roundMs, fmtMs,
   CONSTANT_DEFAULTS, normalizeConstantSettings, CHALLENGE_DURATIONS, CHALLENGE_DURATION_DEFAULT,
   CHART_MAX_MS_OPTIONS, CHART_MAX_MS_DEFAULT,
 } from "./constants";
@@ -36,6 +37,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import DrillMode from "./components/DrillMode";
 import ConstantMode from "./components/ConstantMode";
+import SustainMode from "./components/SustainMode";
 import { ModeSelect } from "./components/ModeSelect";
 
 // ---- キーコンフィグ ユーティリティ -----------------------------------------
@@ -298,6 +300,7 @@ const MODE_DEFS: ReadonlyArray<{ id: AppMode; name: string; desc: TextKey }> = [
   { id: "free", name: "Free", desc: "modeFree" },
   { id: "challenge", name: "Challenge", desc: "modeChallenge" },
   { id: "constant", name: "Constant", desc: "modeConstant" },
+  { id: "sustain", name: "Sustain", desc: "modeSustain" },
 ];
 
 // 棒グラフの Y軸スケール。画面上は「何を読む軸か」で表記する。
@@ -308,13 +311,24 @@ const CHART_SCALES: ReadonlyArray<ChartScale> = ["linear", "log"];
 
 // ---- 棒グラフ Canvas 描画 ---------------------------------------------------
 
-// Constant モードのみ target+許容ライン情報を返す
+// グラフに引く目安の線。
+// - Constant: 目標 (targetMs) と許容範囲の上下 (lowerMs / upperMs) の 3 本
+// - Sustain: 間隔の上限の 1 本だけ (limitOnly。3 つの値はすべて上限 ms)
+type ChartGuide = { targetMs: number; lowerMs: number; upperMs: number; limitOnly?: boolean };
+
+// Constant は target+許容ライン、Sustain は上限ラインの情報を返す。それ以外のモードは null
 function computeConstantInfo(
-  appMode: "free" | "challenge" | "drill" | "constant",
+  appMode: AppMode,
   bpm: number,
   constantNoteDiv: ConstantNoteDiv,
   thresholdRatio: number,
-): { targetMs: number; lowerMs: number; upperMs: number } | null {
+  sustainLimitMs: number | null,
+): ChartGuide | null {
+  if (appMode === "sustain") {
+    return sustainLimitMs !== null
+      ? { targetMs: sustainLimitMs, lowerMs: sustainLimitMs, upperMs: sustainLimitMs, limitOnly: true }
+      : null;
+  }
   if (appMode !== "constant" || bpm <= 0) return null;
   const targetMs = 60000 / bpm / (constantNoteDiv / 4);
   return {
@@ -331,9 +345,14 @@ function computeConstantInfo(
 //   chartMaxMs はユーザーが選ぶ縦軸の上限
 //   (連皿しきい値「最大間隔」とは独立。表示だけに効き、カウントには影響しない)
 function computeLinRange(
-  constantInfo: { targetMs: number; lowerMs: number; upperMs: number } | null,
+  constantInfo: ChartGuide | null,
   chartMaxMs: number,
 ): { minMs: number; maxMs: number } {
+  if (constantInfo?.limitOnly) {
+    // Sustain: 0ms 〜 上限の 1.5 倍。上限の線が下から 1/3 の高さに来る
+    // (線を越えたバーの伸びと、届かなかったバーの両方が読める)
+    return { minMs: 0, maxMs: Math.max(20, Math.ceil(constantInfo.targetMs * 1.5 / 10) * 10) };
+  }
   if (constantInfo !== null) {
     const halfThresholdMs = constantInfo.targetMs - constantInfo.lowerMs; // = target * ratio
     const halfRange = halfThresholdMs * 1.3; // ±30% の余白を持たせて threshold ラインの外側も見える
@@ -352,7 +371,7 @@ function drawYAxisLabels(
   bpm: number,
   scaleMode: "log" | "linear",
   linRange: { minMs: number; maxMs: number },
-  constantInfo: { targetMs: number; lowerMs: number; upperMs: number } | null,
+  constantInfo: ChartGuide | null,
 ) {
   const w = CHART_PAD_L;
   // 背景: バーや線が overlay 領域の裏に来ても透けないようマスク
@@ -398,7 +417,7 @@ function drawYAxisLabels(
       ctx.fillText(text, plotX - 6, y + 4);
       drawYTick(y, color);
     };
-    if (constantInfo) {
+    if (constantInfo && !constantInfo.limitOnly) {
       // Constant モード: 上下限 (オレンジ) と目標 (黄) のみ、小数表示
       drawLabel(constantInfo.lowerMs, "#f64", true);
       drawLabel(constantInfo.upperMs, "#f64", true);
@@ -408,10 +427,15 @@ function drawYAxisLabels(
       const TICK_STEP_MS = pickTickStep(linMaxMs - linMinMs);
       const TICK_COLOR = "#888";
       const firstTick = Math.ceil(linMinMs / TICK_STEP_MS) * TICK_STEP_MS;
+      // Sustain: 上限のラベルと重なる目盛りは出さない
+      const limitY = constantInfo ? msToY(constantInfo.targetMs) : null;
       for (let ms = firstTick; ms <= linMaxMs; ms += TICK_STEP_MS) {
         if (ms === 0) continue; // 0 は線だけ出す (ラベルは出さない)
+        if (limitY !== null && Math.abs(msToY(ms) - limitY) < 12) continue;
         drawLabel(ms, TICK_COLOR, false);
       }
+      // Sustain モード: 上限 (オレンジ)。刻み指定で端数が出るときだけ小数表示
+      if (constantInfo) drawLabel(constantInfo.targetMs, "#f64", !Number.isInteger(constantInfo.targetMs));
     }
     // 単位 (ms): Y軸の最下端 (X軸ラベルと同じ高さ) に表示
     ctx.font = "bold 11px monospace";
@@ -490,7 +514,7 @@ function drawBarChart(
   challengeBarRange: { startIdx: number; endIdx: number } | null,
   scaleMode: "log" | "linear",
   linRange: { minMs: number; maxMs: number },
-  constantInfo: { targetMs: number; lowerMs: number; upperMs: number } | null,
+  constantInfo: ChartGuide | null,
   graphLaneId: string,
   barW: number,
   side: "1P" | "2P",
@@ -537,8 +561,8 @@ function drawBarChart(
 
   // Y軸リファレンスライン (ラベルは drawYAxisLabels に分離)
   if (scaleMode === "linear") {
-    if (constantInfo === null) {
-      // 通常 linear: tick はレンジに応じて適応的に
+    if (constantInfo === null || constantInfo.limitOnly) {
+      // 通常 linear (Sustain も同じ): tick はレンジに応じて適応的に
       const TICK_STEP_MS = pickTickStep(linMaxMs - linMinMs);
       const TICK_COLOR = "#888";
       const firstTick = Math.ceil(linMinMs / TICK_STEP_MS) * TICK_STEP_MS;
@@ -593,11 +617,16 @@ function drawBarChart(
       ctx.globalAlpha = 1.0;
       ctx.setLineDash([]);
     };
-    // 上下限: オレンジ点線
-    drawLine(constantInfo.lowerMs, "#f64", [6, 4]);
-    drawLine(constantInfo.upperMs, "#f64", [6, 4]);
-    // 目標: 黄色実線 (一目で目立つように)
-    drawLine(constantInfo.targetMs, "#ff3", []);
+    if (constantInfo.limitOnly) {
+      // Sustain: 上限の 1 本だけ (Constant の許容ラインと同じ色)。バーがこの線に届いていれば成功
+      drawLine(constantInfo.targetMs, "#f64", [6, 4]);
+    } else {
+      // 上下限: オレンジ点線
+      drawLine(constantInfo.lowerMs, "#f64", [6, 4]);
+      drawLine(constantInfo.upperMs, "#f64", [6, 4]);
+      // 目標: 黄色実線 (一目で目立つように)
+      drawLine(constantInfo.targetMs, "#ff3", []);
+    }
   }
 
   // グラフ最下端 (X軸) のベースライン (上端の 0 の線と同じ色)
@@ -853,6 +882,9 @@ export default function App() {
   const [constantSettings, setConstantSettings] = useState<ConstantSettings>(CONSTANT_DEFAULTS);
   const constantNoteDivRef = useRef<ConstantNoteDiv>(CONSTANT_DEFAULTS.noteDiv);
   const constantThresholdRatioRef = useRef<number>(CONSTANT_DEFAULTS.thresholdRatio);
+  // Sustain モードの設定 (間隔の上限 / 目標枚数)。ref は描画ループから読む用
+  const [sustainSettings, setSustainSettings] = useState<SustainSettings>(SUSTAIN_DEFAULTS);
+  const sustainSettingsRef = useRef<SustainSettings>(SUSTAIN_DEFAULTS);
 
   // チャレンジモード: 入力種別自動判別（"scr" | "key" | null=未確定）
   type ChallengeInputType = "scr" | "key" | null;
@@ -958,6 +990,10 @@ export default function App() {
         setConstantSettings(cs);
         constantNoteDivRef.current = cs.noteDiv;
         constantThresholdRatioRef.current = cs.thresholdRatio;
+        // 旧 config.json には sustain が無いので、その場合は既定値になる
+        const ss = normalizeSustainSettings(config.modes.sustain);
+        setSustainSettings(ss);
+        sustainSettingsRef.current = ss;
         const savedDur = CHALLENGE_DURATIONS.find(d => d === config.modes.challenge?.duration);
         if (savedDur !== undefined) {
           challengeDurationRef.current = savedDur;
@@ -1056,11 +1092,11 @@ export default function App() {
   // scale / bpm / appMode / Constant 設定 が変わったら Y軸ラベル overlay を再描画
   useEffect(() => {
     if (axisCtxRef.current) {
-      const ci = computeConstantInfo(appMode, bpm, constantSettings.noteDiv, constantSettings.thresholdRatio);
+      const ci = computeConstantInfo(appMode, bpm, constantSettings.noteDiv, constantSettings.thresholdRatio, resolveSustainLimitMs(sustainSettings, bpm));
       const linRange = computeLinRange(ci, chartMaxMs);
       drawYAxisLabels(axisCtxRef.current, CHART_H, bpm, chartScale, linRange, ci);
     }
-  }, [chartScale, chartMaxMs, bpm, appMode, constantSettings]);
+  }, [chartScale, chartMaxMs, bpm, appMode, constantSettings, sustainSettings]);
 
   // Constant の設定変更: state / 描画用 ref / config.json をまとめて更新
   const handleConstantSettingsChange = useCallback((s: ConstantSettings) => {
@@ -1072,7 +1108,16 @@ export default function App() {
     });
   }, [updateConfig]);
 
-  const onScratchReset = useCallback((cb: (finalCount: number, firstDir: number) => void) => {
+  // Sustain の設定変更: state / 描画用 ref / config.json をまとめて更新
+  const handleSustainSettingsChange = useCallback((s: SustainSettings) => {
+    setSustainSettings(s);
+    sustainSettingsRef.current = s;
+    updateConfig("modes", {
+      sustain: { limitBy: s.limitBy, noteDivision: s.noteDiv, limitMs: s.limitMs, targetCount: s.targetCount },
+    });
+  }, [updateConfig]);
+
+  const onScratchReset =useCallback((cb: (finalCount: number, firstDir: number) => void) => {
     scratchResetCallbacks.current.add(cb);
   }, []);
   const offScratchReset = useCallback((cb: (finalCount: number, firstDir: number) => void) => {
@@ -1236,7 +1281,8 @@ export default function App() {
         let avgNoteDivision: number | null = null;
 
         if (graphLaneCountRef.current >= 2 && prevInputTime !== null && isFinite(prevInputTime)) {
-          intervalMs = Math.floor(nowJs - prevInputTime);
+          // 間隔は小数第 1 位まで (グラフ・判定・表示のすべてがこの値を使う)
+          intervalMs = roundMs(nowJs - prevInputTime);
 
           intervalHistoryRef.current = [
             ...intervalHistoryRef.current,
@@ -1249,7 +1295,7 @@ export default function App() {
 
           graphLaneIntervalsRef.current.push(intervalMs);
           const sum = graphLaneIntervalsRef.current.reduce((s, v) => s + v, 0);
-          avgIntervalMs = Math.round(sum / graphLaneIntervalsRef.current.length);
+          avgIntervalMs = roundMs(sum / graphLaneIntervalsRef.current.length);
           const ds = graphLaneDirStatsRef.current;
           if (dir < 0) { ds.negSum += intervalMs; ds.negN += 1; }
           else if (dir > 0) { ds.posSum += intervalMs; ds.posN += 1; }
@@ -1292,8 +1338,8 @@ export default function App() {
         const dirStats = graphLaneDirStatsRef.current;
         setInputInfo({
           count: graphLaneCountRef.current, intervalMs, estimatedBpm, offsetMs, noteDivision, avgIntervalMs, avgNoteDivision,
-          avgNegMs: dirStats.negN > 0 ? Math.round(dirStats.negSum / dirStats.negN) : null,
-          avgPosMs: dirStats.posN > 0 ? Math.round(dirStats.posSum / dirStats.posN) : null,
+          avgNegMs: dirStats.negN > 0 ? roundMs(dirStats.negSum / dirStats.negN) : null,
+          avgPosMs: dirStats.posN > 0 ? roundMs(dirStats.posSum / dirStats.posN) : null,
         });
         setInputActive(true);
       };
@@ -1465,7 +1511,7 @@ export default function App() {
     if (axisCanvasRef.current) {
       axisCtxRef.current = axisCanvasRef.current.getContext("2d");
       if (axisCtxRef.current) {
-        const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current);
+        const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current, resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current));
         const linRange = computeLinRange(ci, chartMaxMsRef.current);
         drawYAxisLabels(axisCtxRef.current, CHART_H, bpmRef.current, chartScaleRef.current, linRange, ci);
       }
@@ -1492,7 +1538,7 @@ export default function App() {
               : cs === "done"
               ? { startIdx: challengeBarStartIdx.current, endIdx: challengeBarEndIdx.current }
               : null;
-            const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current);
+            const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current, resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current));
             const linRange = computeLinRange(ci, chartMaxMsRef.current);
             drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cbr, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW, sideRef.current);
           }
@@ -1671,7 +1717,7 @@ export default function App() {
             chartContainerRef.current.scrollLeft = chartContainerRef.current.scrollWidth;
           }
         }
-        const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current);
+        const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current, resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current));
         const linRange = computeLinRange(ci, chartMaxMsRef.current);
         drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cBarRange, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW, sideRef.current);
       }
@@ -1687,7 +1733,7 @@ export default function App() {
           challengeBarEndIdx.current = intervalHistoryRef.current.length;
           const intervals = challengeIntervalsRef.current;
           const avgMs = intervals.length > 0
-            ? Math.round(intervals.reduce((s, e) => s + e.ms, 0) / intervals.length)
+            ? roundMs(intervals.reduce((s, e) => s + e.ms, 0) / intervals.length)
             : null;
           const nd = avgMs !== null && bpmRef.current > 0
             ? nearestNoteDiv(avgMs, bpmRef.current) : null;
@@ -1900,10 +1946,13 @@ export default function App() {
           {/* モード選択 (modeSelect) は各モードのカードの一番上に置き、カードの見出しを兼ねる。
               選んだ時点でそのモードは「入力で開始」の状態になる (Start 操作は無い)。 */}
 
-        {/* Free モード: 設定は無いので、モード選択だけを置く */}
+        {/* Free モード: 設定は無いので、何をするモードかの説明だけを文字で置く */}
         {appMode === "free" && (
           <Card className="h-fit shrink-0 w-[170px]">
             {modeSelect}
+            <CardContent className="px-3 py-3">
+              <p className="text-xs leading-relaxed text-muted-foreground">{t("freeDesc")}</p>
+            </CardContent>
           </Card>
         )}
 
@@ -1997,7 +2046,7 @@ export default function App() {
                   challengeResult.avgMs !== null && (
                     <div className="flex flex-col gap-0">
                       <span className="text-xs text-zinc-400">
-                        {t("avg", { ms: challengeResult.avgMs })}
+                        {t("avg", { ms: fmtMs(challengeResult.avgMs) })}
                       </span>
                       {challengeResult.noteDivision !== null && (
                         <span className="text-xs text-zinc-500">
@@ -2015,7 +2064,7 @@ export default function App() {
                         + "\n#daken_trainer"
                       : t("tweetScr", { dur: challengeResult.duration === 60 ? "1m" : `${challengeResult.duration}s`, n: challengeResult.count })
                         + (challengeResult.avgMs !== null
-                          ? `\n${t("avg", { ms: challengeResult.avgMs })}`
+                          ? `\n${t("avg", { ms: fmtMs(challengeResult.avgMs) })}`
                             + (challengeResult.noteDivision !== null ? ` (BPM${bpm} ${t("noteApprox", { d: challengeResult.noteDivision })})` : "")
                           : "")
                         + "\n#daken_trainer"
@@ -2068,6 +2117,25 @@ export default function App() {
             onComplete={handleConstantComplete}
             settings={constantSettings}
             onSettingsChange={handleConstantSettingsChange}
+            bpm={bpm}
+            t={t}
+          />
+        )}
+
+        {/* Sustainモード */}
+        {appMode === "sustain" && (
+          <SustainMode
+            header={modeSelect}
+            onAnyInput={onAnyInput}
+            offAnyInput={offAnyInput}
+            onGraphLaneInterval={onGraphLaneInterval}
+            offGraphLaneInterval={offGraphLaneInterval}
+            onGraphLaneReset={onGraphLaneReset}
+            offGraphLaneReset={offGraphLaneReset}
+            switchGraphLane={switchGraphLane}
+            setScrResetMs={setScrResetMs}
+            settings={sustainSettings}
+            onSettingsChange={handleSustainSettingsChange}
             bpm={bpm}
             t={t}
           />
@@ -2324,10 +2392,12 @@ export default function App() {
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
               <CardTitle className="text-xs text-muted-foreground">{t("input")}</CardTitle>
-              {/* 手動レーン切替 (Free モード時のみ。Challenge/Constant は自動検出) */}
-              {appMode === "free" && (
+              {/* グラフの対象レーン。手で選べるのは Free のときだけ。Challenge / Constant / Sustain は
+                  自動検出なので、今どのレーンを見ているかが分かるよう、操作不可のまま表示する */}
+              {(
                 <Select
                   value={graphLane}
+                  disabled={appMode !== "free"}
                   onValueChange={(v) => switchGraphLane(v)}
                 >
                   <SelectTrigger className="h-6 w-24 text-xs">
@@ -2343,8 +2413,8 @@ export default function App() {
               )}
             </div>
             <div className="flex items-center gap-2">
-              {/* 縦軸の上限。間隔(ms) 表示のときだけ意味がある (Constant は自動拡大) */}
-              {chartScale === "linear" && appMode !== "constant" && (
+              {/* 縦軸の上限。間隔(ms) 表示のときだけ意味がある (Constant / Sustain は縦軸を自動で決める) */}
+              {chartScale === "linear" && appMode !== "constant" && appMode !== "sustain" && (
                 <Select
                   value={String(chartMaxMs)}
                   onValueChange={(v) => {
@@ -2398,20 +2468,20 @@ export default function App() {
           <div className="w-[146px] shrink-0 pr-3 mr-1 border-r border-border flex flex-col gap-1.5">
             <div className="flex items-baseline justify-between">
               <span className="text-xs text-muted-foreground">{t("infoCount")}</span>
-              <span className={`text-2xl leading-none font-bold tabular-nums ${inputInfo.count > 0 ? "text-yellow-300" : "text-muted"}`}>
+              <span className={`text-2xl leading-none font-bold tabular-nums ${inputInfo.count > 0 ? "text-white" : "text-muted"}`}>
                 {inputInfo.count > 0 ? inputInfo.count : "—"}
               </span>
             </div>
             <div className="flex items-center justify-between">
               <span className="text-xs text-muted-foreground">{t("infoInterval")}</span>
               <span className={`text-xs tabular-nums font-mono ${inputActive ? "text-white" : "text-zinc-400"}`}>
-                {inputInfo.intervalMs !== null ? `${inputInfo.intervalMs}ms` : "—"}
+                {inputInfo.intervalMs !== null ? `${fmtMs(inputInfo.intervalMs)}ms` : "—"}
               </span>
             </div>
             <div className="flex items-center justify-between">
               <span className="text-xs text-muted-foreground">{t("infoAvg")}</span>
               <span className={`text-xs tabular-nums font-mono ${inputActive ? "text-white" : "text-zinc-400"}`}>
-                {inputInfo.avgIntervalMs !== null ? `${inputInfo.avgIntervalMs}ms` : "—"}
+                {inputInfo.avgIntervalMs !== null ? `${fmtMs(inputInfo.avgIntervalMs)}ms` : "—"}
               </span>
             </div>
             {/* 押し / 引きの平均。色見本がグラフの凡例を兼ねる。押しを先に並べる
@@ -2428,7 +2498,7 @@ export default function App() {
                       {t(i === 0 ? "scrPushAvg" : "scrPullAvg")}
                     </span>
                     <span className={`text-xs tabular-nums font-mono ${inputActive ? "text-white" : "text-zinc-400"}`}>
-                      {v !== null ? `${v}ms` : "—"}
+                      {v !== null ? `${fmtMs(v)}ms` : "—"}
                     </span>
                   </div>
                 );
@@ -2480,8 +2550,11 @@ export default function App() {
                       {chartTooltip.entry.dir > 0 ? "↷" : "↶"}
                     </span>
                   )}
-                  <span className="ml-1 text-foreground">{chartTooltip.entry.ms}ms</span>
-                  {bpm > 0 && (
+                  {/* 連続の 1 回目は間隔を持たない (ms: 0 のダミー) ので、数値の代わりに「開始」と出す */}
+                  <span className="ml-1 text-foreground">
+                    {chartTooltip.entry.ms === 0 ? t("chartStart") : `${fmtMs(chartTooltip.entry.ms)}ms`}
+                  </span>
+                  {bpm > 0 && chartTooltip.entry.ms !== 0 && (
                     <span className="ml-2 text-cyan-300">
                       {t("noteApprox", { d: nearestNoteDiv(chartTooltip.entry.ms, bpm) })}
                     </span>
