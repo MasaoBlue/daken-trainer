@@ -45,9 +45,9 @@ const ja = {
   nth: "{n}回目",
   stoppedAt: "{n}回で停止",
 
-  sustainLimit: "間隔の上限",
-  sustainGoalMs: "間隔 [{ms}ms] 以下で",
-  sustainGoalNote: "BPM{bpm} の {div}分\n= [{ms}ms] 以下で",
+  sustainLimit: "最低速度",
+  sustainGoalMs: "間隔 [{ms}ms] 以内で",
+  sustainGoalNote: "BPM{bpm} の {div}分\n= [{ms}ms] 以内で",
 
   settings: "設定",
   greenNum: "緑数字",
@@ -127,7 +127,7 @@ const en: Record<TextKey, string> = {
   nth: "#{n}",
   stoppedAt: "Stopped at {n}",
 
-  sustainLimit: "Interval limit",
+  sustainLimit: "Minimum speed",
   sustainGoalMs: "Stay within [{ms}ms]",
   sustainGoalNote: "Stay within 1/{div} at BPM{bpm}\n= [{ms}ms]",
 

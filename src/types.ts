@@ -127,7 +127,7 @@ export type SustainLimitBy = "note" | "ms";
 export interface SustainSettings {
   limitBy: SustainLimitBy;
   noteDiv: ConstantNoteDiv;
-  limitMs: number;             // ms 直接入力のときの上限 (30〜300)
+  limitMs: number;             // ms 直接入力のときの上限 (5〜300)
   targetCount: number | null;  // 目標枚数。null = ∞ (何枚続くか)
 }
 

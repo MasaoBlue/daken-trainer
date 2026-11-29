@@ -43,7 +43,7 @@ export const fmtMs = (v: number): string => v.toFixed(1);
 // 刻みと目標枚数の選択肢は Constant と共通 (CONSTANT_NOTE_DIVS / CONSTANT_TARGET_COUNTS)
 export const SUSTAIN_LIMIT_BYS = ["note", "ms"] as const;
 // ms 直接入力の範囲
-export const SUSTAIN_LIMIT_MS_MIN = 30;
+export const SUSTAIN_LIMIT_MS_MIN = 5;
 export const SUSTAIN_LIMIT_MS_MAX = 300;
 
 export const SUSTAIN_DEFAULTS: SustainSettings = { limitBy: "ms", noteDiv: 16, limitMs: 150, targetCount: null };
