@@ -147,11 +147,35 @@ function drawTimeline(
     ctx.beginPath(); ctx.moveTo(x + lane.w, HEADER_H); ctx.lineTo(x + lane.w, CANVAS_H); ctx.stroke();
     ctx.textAlign = "center";
     ctx.fillStyle = "#ccc"; ctx.font = "bold 11px monospace";
-    ctx.fillText(lane.label, x + lane.w / 2, HEADER_H - 4);
+    ctx.fillText(lane.label, x + lane.w / 2, HEADER_H - 11);
     ctx.textAlign = "left";
-    if (!ch) continue;
     const pad = Math.max(2, Math.floor(lane.w * 0.06));
     const TICK_H = 5;
+    // レーン名の下の色帯: そのレーンのノーツの色を示す (幅と高さはノーツの下端の帯と同じ)。
+    // 入力していない間は薄く、入力中はノーツと同じ濃さにする。
+    // スクラッチは左右に分け、左半分が ↶ (dir < 0)、右半分が ↷ (dir > 0) の色。
+    // 押し引きの色は laneDefs 側で 1P / 2P に合わせてあるので、1P は左が押し、2P は右が押しになる
+    // (どちらも皿の外側が押し)
+    {
+      const KEY_IDLE_ALPHA = 0.22;
+      const sx = x + pad, sw = lane.w - pad * 2, sy = HEADER_H - TICK_H - 2;
+      const activeDir = activeSpan ? (activeSpan.direction ?? 1) : 0;
+      if (lane.axisColorNeg && lane.axisColorPos) {
+        const half = Math.floor((sw - 1) / 2);
+        ctx.globalAlpha = activeSpan && activeDir < 0 ? 1.0 : KEY_IDLE_ALPHA;
+        ctx.fillStyle = lane.axisColorNeg;
+        ctx.fillRect(sx, sy, half, TICK_H);
+        ctx.globalAlpha = activeSpan && activeDir > 0 ? 1.0 : KEY_IDLE_ALPHA;
+        ctx.fillStyle = lane.axisColorPos;
+        ctx.fillRect(sx + sw - half, sy, half, TICK_H);
+      } else {
+        ctx.globalAlpha = activeSpan ? 1.0 : KEY_IDLE_ALPHA;
+        ctx.fillStyle = lane.noteColor;
+        ctx.fillRect(sx, sy, sw, TICK_H);
+      }
+      ctx.globalAlpha = 1.0;
+    }
+    if (!ch) continue;
     for (const span of ch.spans) {
       const activeEnd = isLive ? realNowMs : viewNowMs;
       const yTop    = span.end !== null ? tToY(span.end) : tToY(activeEnd);
