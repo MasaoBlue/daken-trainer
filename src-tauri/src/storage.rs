@@ -50,7 +50,7 @@ pub fn default_config() -> Value {
         "modes": {
             "current": "free",
             "challenge": {},
-            "constant": { "thresholdRatio": 0.20, "noteDivision": 16, "targetCount": 16 },
+            "constant": { "thresholdRatio": 0.20, "noteDivision": 16, "targetCount": 10 },
             "sustain": { "limitBy": "ms", "noteDivision": 16, "limitMs": 150, "targetCount": null },
             "drill": {}
         }

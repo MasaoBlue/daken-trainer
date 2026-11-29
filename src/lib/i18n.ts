@@ -33,6 +33,8 @@ const ja = {
 
   note: "刻み(n分)",
   count: "回数",
+  countUnit: "回",
+  countEndless: "無制限",
   level: "許容誤差",
   // [ ] で囲んだ部分は判定に効く数値で、画面では強調して出す (splitEmphasis を参照)
   // \n は改行位置 (「=」の手前で必ず折る)
@@ -117,6 +119,9 @@ const en: Record<TextKey, string> = {
 
   note: "Note value",
   count: "Count",
+  // 英語は "No limit" と並べると幅が足りないので、単位は出さない (ラベルの "Count" で意味は通る)
+  countUnit: "",
+  countEndless: "No limit",
   level: "Tolerance",
   goalPrefix: "Hold 1/{div} at BPM{bpm}\n= [{ms}ms]",
   goalTolerance: "within [±{pct}%]",

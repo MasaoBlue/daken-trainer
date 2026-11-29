@@ -4,7 +4,8 @@ import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import { emphasize } from "@/lib/emphasize";
 import { signedMs, type TFn } from "@/lib/i18n";
-import { CONSTANT_LEVELS, CONSTANT_NOTE_DIVS, CONSTANT_TARGET_COUNTS } from "../constants";
+import { CONSTANT_LEVELS, CONSTANT_NOTE_DIVS } from "../constants";
+import { TargetCountInput } from "./TargetCountInput";
 import type { ConstantResult, ConstantSettings, ConstantState } from "../types";
 
 // Constant モード: 指定テンポ (BPM × 音符) の間隔を保ったまま、目標枚数を回し切る。
@@ -253,11 +254,10 @@ export default function ConstantMode({
         {/* 目標枚数 */}
         <div className="flex flex-col gap-1">
           <span className="text-xs text-muted-foreground">{t("count")}</span>
-          <Segmented
-            options={CONSTANT_TARGET_COUNTS}
+          <TargetCountInput
             value={settings.targetCount}
             disabled={locked}
-            label={(c) => c === null ? "∞" : c}
+            t={t}
             onChange={(targetCount) => onSettingsChange({ ...settings, targetCount })}
           />
         </div>

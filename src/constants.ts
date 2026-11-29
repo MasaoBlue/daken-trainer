@@ -3,8 +3,19 @@ import type { ConstantSettings, LaneDef, SustainSettings } from "./types";
 // ---- Constant モード -------------------------------------------------------
 
 export const CONSTANT_NOTE_DIVS = [8, 12, 16, 24, 32] as const;
-// 目標枚数の選択肢。null = ∞ (何枚続くか)
-export const CONSTANT_TARGET_COUNTS = [16, 32, 64, null] as const;
+// 目標回数 (Sustain と共通)。数値を直接入力する。null = ∞ (何回続けられるか)。
+// 下限が 2 なのは、1 回目は間隔を持たず、1 回では一度も判定できないため
+export const TARGET_COUNT_MIN = 2;
+export const TARGET_COUNT_MAX = 999;
+// ∞ から回数指定に切り替えたときに最初に入る値
+export const TARGET_COUNT_DEFAULT = 10;
+
+// config.json の目標回数を範囲内に丸める。null (∞) はそのまま、数値でなければ fallback
+export function normalizeTargetCount(raw: number | null | undefined, fallback: number | null): number | null {
+  if (raw === null) return null;
+  if (typeof raw !== "number" || !isFinite(raw)) return fallback;
+  return Math.min(TARGET_COUNT_MAX, Math.max(TARGET_COUNT_MIN, Math.round(raw)));
+}
 // 許容幅 (target からのズレ比率) を難易度として見せる
 export const CONSTANT_LEVELS = [
   { id: "EASY", ratio: 0.30 },
@@ -12,7 +23,7 @@ export const CONSTANT_LEVELS = [
   { id: "HARD", ratio: 0.10 },
 ] as const;
 
-export const CONSTANT_DEFAULTS: ConstantSettings = { noteDiv: 16, thresholdRatio: 0.20, targetCount: 16 };
+export const CONSTANT_DEFAULTS: ConstantSettings = { noteDiv: 16, thresholdRatio: 0.20, targetCount: 10 };
 
 // config.json の値を現在の選択肢に丸める (旧バージョンの 0.40 / 0.50 などを吸収)
 export function normalizeConstantSettings(raw: {
@@ -24,11 +35,10 @@ export function normalizeConstantSettings(raw: {
         (a, b) => Math.abs(b.ratio - ratio) < Math.abs(a.ratio - ratio) ? b : a, CONSTANT_LEVELS[0])
     : null;
   const noteDiv = CONSTANT_NOTE_DIVS.find(d => d === raw?.noteDivision);
-  const target = CONSTANT_TARGET_COUNTS.find(c => c === raw?.targetCount);
   return {
     noteDiv: noteDiv ?? CONSTANT_DEFAULTS.noteDiv,
     thresholdRatio: level?.ratio ?? CONSTANT_DEFAULTS.thresholdRatio,
-    targetCount: target !== undefined ? target : CONSTANT_DEFAULTS.targetCount,
+    targetCount: normalizeTargetCount(raw?.targetCount, CONSTANT_DEFAULTS.targetCount),
   };
 }
 
@@ -40,7 +50,7 @@ export const fmtMs = (v: number): string => v.toFixed(1);
 
 // ---- Sustain モード --------------------------------------------------------
 
-// 刻みと目標枚数の選択肢は Constant と共通 (CONSTANT_NOTE_DIVS / CONSTANT_TARGET_COUNTS)
+// 刻みの選択肢と目標回数の範囲は Constant と共通 (CONSTANT_NOTE_DIVS / TARGET_COUNT_*)
 export const SUSTAIN_LIMIT_BYS = ["note", "ms"] as const;
 // ms 直接入力の範囲
 export const SUSTAIN_LIMIT_MS_MIN = 5;
@@ -55,14 +65,13 @@ export function normalizeSustainSettings(raw: {
   const limitBy = SUSTAIN_LIMIT_BYS.find(b => b === raw?.limitBy);
   const noteDiv = CONSTANT_NOTE_DIVS.find(d => d === raw?.noteDivision);
   const ms = raw?.limitMs;
-  const target = CONSTANT_TARGET_COUNTS.find(c => c === raw?.targetCount);
   return {
     limitBy: limitBy ?? SUSTAIN_DEFAULTS.limitBy,
     noteDiv: noteDiv ?? SUSTAIN_DEFAULTS.noteDiv,
     limitMs: typeof ms === "number" && isFinite(ms)
       ? Math.min(SUSTAIN_LIMIT_MS_MAX, Math.max(SUSTAIN_LIMIT_MS_MIN, Math.round(ms)))
       : SUSTAIN_DEFAULTS.limitMs,
-    targetCount: target !== undefined ? target : SUSTAIN_DEFAULTS.targetCount,
+    targetCount: normalizeTargetCount(raw?.targetCount, SUSTAIN_DEFAULTS.targetCount),
   };
 }
 

@@ -5,10 +5,11 @@ import { cn } from "@/lib/utils";
 import { emphasize } from "@/lib/emphasize";
 import type { TFn } from "@/lib/i18n";
 import {
-  CONSTANT_NOTE_DIVS, CONSTANT_TARGET_COUNTS, SUSTAIN_LIMIT_BYS,
+  CONSTANT_NOTE_DIVS, SUSTAIN_LIMIT_BYS,
   SUSTAIN_LIMIT_MS_MAX, SUSTAIN_LIMIT_MS_MIN, resolveSustainLimitMs, fmtMs,
 } from "../constants";
 import type { ConstantState, SustainSettings } from "../types";
+import { TargetCountInput } from "./TargetCountInput";
 
 // Sustain モード: 間隔の上限 (ms) より遅れずに入力し続ける。速いぶんには失敗にならない。
 // (Constant は目標間隔どおり = 速すぎても遅すぎても失敗。Sustain は遅れたときだけ失敗)
@@ -256,11 +257,10 @@ export default function SustainMode({
         {/* 目標枚数 */}
         <div className="flex flex-col gap-1">
           <span className="text-xs text-muted-foreground">{t("count")}</span>
-          <Segmented
-            options={CONSTANT_TARGET_COUNTS}
+          <TargetCountInput
             value={settings.targetCount}
             disabled={locked}
-            label={(c) => c === null ? "∞" : c}
+            t={t}
             onChange={(targetCount) => onSettingsChange({ ...settings, targetCount })}
           />
         </div>

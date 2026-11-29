@@ -314,7 +314,8 @@ const CHART_SCALES: ReadonlyArray<ChartScale> = ["linear", "log"];
 // グラフに引く目安の線。
 // - Constant: 目標 (targetMs) と許容範囲の上下 (lowerMs / upperMs) の 3 本
 // - Sustain: 間隔の上限の 1 本だけ (limitOnly。3 つの値はすべて上限 ms)
-type ChartGuide = { targetMs: number; lowerMs: number; upperMs: number; limitOnly?: boolean };
+// goalCount は目標回数 (∞ のときは null)。横軸のその回数の位置に目印を出す
+type ChartGuide = { targetMs: number; lowerMs: number; upperMs: number; limitOnly?: boolean; goalCount: number | null };
 
 // Constant は target+許容ライン、Sustain は上限ラインの情報を返す。それ以外のモードは null
 function computeConstantInfo(
@@ -323,10 +324,11 @@ function computeConstantInfo(
   constantNoteDiv: ConstantNoteDiv,
   thresholdRatio: number,
   sustainLimitMs: number | null,
+  goalCount: number | null,
 ): ChartGuide | null {
   if (appMode === "sustain") {
     return sustainLimitMs !== null
-      ? { targetMs: sustainLimitMs, lowerMs: sustainLimitMs, upperMs: sustainLimitMs, limitOnly: true }
+      ? { targetMs: sustainLimitMs, lowerMs: sustainLimitMs, upperMs: sustainLimitMs, limitOnly: true, goalCount }
       : null;
   }
   if (appMode !== "constant" || bpm <= 0) return null;
@@ -335,6 +337,7 @@ function computeConstantInfo(
     targetMs,
     lowerMs: targetMs * (1 - thresholdRatio),
     upperMs: targetMs * (1 + thresholdRatio),
+    goalCount,
   };
 }
 
@@ -497,10 +500,13 @@ type ChartOverflow = "scroll" | "fit";
 const CHART_OVERFLOWS: ReadonlyArray<ChartOverflow> = ["scroll", "fit"];
 
 // 表示幅とバー本数から、canvas 幅と 1 本あたりの幅を決める
-function chartLayout(overflow: ChartOverflow, containerW: number, count: number): { canvasW: number; barW: number } {
+// goalCount: 目標回数 (無ければ null)。全体表示では、目標の目印が最初から見えるよう、
+// 目標の回数ぶんの幅を先に確保する
+function chartLayout(overflow: ChartOverflow, containerW: number, count: number, goalCount: number | null): { canvasW: number; barW: number } {
   if (overflow === "fit") {
     const avail = Math.max(1, containerW - CHART_PAD_L);
-    return { canvasW: containerW, barW: count * CHART_BAR_W > avail ? avail / count : CHART_BAR_W };
+    const n = Math.max(count, goalCount ?? 0);
+    return { canvasW: containerW, barW: n * CHART_BAR_W > avail ? avail / n : CHART_BAR_W };
   }
   return { canvasW: Math.max(containerW, CHART_PAD_L + count * CHART_BAR_W), barW: CHART_BAR_W };
 }
@@ -689,9 +695,27 @@ function drawBarChart(
   const tickStep = [10, 20, 50, 100, 200, 500, 1000].find(s => s * barW >= 28) ?? 2000;
   const tickList = [1];
   for (let n = tickStep; n <= capacity; n += tickStep) tickList.push(n);
+  // 目標回数の目印 (Constant / Sustain で回数を選んでいるとき)。
+  // 目標の回数のバーの右端に縦線を引き、横軸にその回数を出す。バーがこの線に届けば CLEAR。
+  // 色は Constant の目標ラインと同じ黄 (「目標」の意味の色)
+  const goalCount = constantInfo?.goalCount ?? null;
+  const goalLabelX = goalCount !== null ? plotX + (goalCount - 1) * barW + barW / 2 : null;
+  if (goalCount !== null && goalLabelX !== null) {
+    const gx = plotX + Math.round(goalCount * barW) - 0.5;
+    ctx.strokeStyle = "#ff3";
+    ctx.globalAlpha = 0.8;
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(gx, PAD_T); ctx.lineTo(gx, PAD_T + plotH + 4); ctx.stroke();
+    ctx.globalAlpha = 1.0;
+    ctx.fillStyle = "#ff3";
+    ctx.fillText(String(goalCount), goalLabelX, h - 3);
+    ctx.fillStyle = "#aaa";
+  }
   for (const n of tickList) {
     const idx = n - 1;
     const x = plotX + idx * barW + barW / 2;
+    // 目標回数のラベルと重なる目盛りは出さない
+    if (goalLabelX !== null && Math.abs(x - goalLabelX) < 20) continue;
     ctx.strokeStyle = "#666";
     ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(x, PAD_T + plotH); ctx.lineTo(x, PAD_T + plotH + 4); ctx.stroke();
@@ -885,6 +909,12 @@ export default function App() {
   // Sustain モードの設定 (間隔の上限 / 目標枚数)。ref は描画ループから読む用
   const [sustainSettings, setSustainSettings] = useState<SustainSettings>(SUSTAIN_DEFAULTS);
   const sustainSettingsRef = useRef<SustainSettings>(SUSTAIN_DEFAULTS);
+  // 今のモードの目標回数 (Constant / Sustain で回数を選んでいるときだけ。∞ や他のモードは null)。
+  // グラフの目印用に描画ループから読むので、描画のたびに最新値を入れる
+  const goalCountRef = useRef<number | null>(null);
+  goalCountRef.current = appMode === "constant" ? constantSettings.targetCount
+    : appMode === "sustain" ? sustainSettings.targetCount
+    : null;
 
   // チャレンジモード: 入力種別自動判別（"scr" | "key" | null=未確定）
   type ChallengeInputType = "scr" | "key" | null;
@@ -1092,7 +1122,7 @@ export default function App() {
   // scale / bpm / appMode / Constant 設定 が変わったら Y軸ラベル overlay を再描画
   useEffect(() => {
     if (axisCtxRef.current) {
-      const ci = computeConstantInfo(appMode, bpm, constantSettings.noteDiv, constantSettings.thresholdRatio, resolveSustainLimitMs(sustainSettings, bpm));
+      const ci = computeConstantInfo(appMode, bpm, constantSettings.noteDiv, constantSettings.thresholdRatio, resolveSustainLimitMs(sustainSettings, bpm), null);
       const linRange = computeLinRange(ci, chartMaxMs);
       drawYAxisLabels(axisCtxRef.current, CHART_H, bpm, chartScale, linRange, ci);
     }
@@ -1511,7 +1541,7 @@ export default function App() {
     if (axisCanvasRef.current) {
       axisCtxRef.current = axisCanvasRef.current.getContext("2d");
       if (axisCtxRef.current) {
-        const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current, resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current));
+        const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current, resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current), goalCountRef.current);
         const linRange = computeLinRange(ci, chartMaxMsRef.current);
         drawYAxisLabels(axisCtxRef.current, CHART_H, bpmRef.current, chartScaleRef.current, linRange, ci);
       }
@@ -1529,7 +1559,7 @@ export default function App() {
         if (w > 0 && w !== chartWidthRef.current) {
           chartWidthRef.current = w;
           if (chartCanvasRef.current && chartCtxRef.current) {
-            const { canvasW: cw, barW } = chartLayout(chartOverflowRef.current, w, intervalHistoryRef.current.length);
+            const { canvasW: cw, barW } = chartLayout(chartOverflowRef.current, w, intervalHistoryRef.current.length, goalCountRef.current);
             chartBarWRef.current = barW;
             chartCanvasRef.current.width = cw;
             const cs = challengeStateRef.current;
@@ -1538,7 +1568,7 @@ export default function App() {
               : cs === "done"
               ? { startIdx: challengeBarStartIdx.current, endIdx: challengeBarEndIdx.current }
               : null;
-            const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current, resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current));
+            const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current, resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current), goalCountRef.current);
             const linRange = computeLinRange(ci, chartMaxMsRef.current);
             drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cbr, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW, sideRef.current);
           }
@@ -1708,7 +1738,7 @@ export default function App() {
           : null;
         // キャンバス幅をバー数に応じて拡張（コンテナ幅以上にする）
         // scroll: バー数に応じて canvas を拡張 / fit: 表示幅のままバーを細くする
-        const { canvasW: cw, barW } = chartLayout(chartOverflowRef.current, chartWidthRef.current, intervalHistoryRef.current.length);
+        const { canvasW: cw, barW } = chartLayout(chartOverflowRef.current, chartWidthRef.current, intervalHistoryRef.current.length, goalCountRef.current);
         chartBarWRef.current = barW;
         if (chartCanvasRef.current.width !== cw) {
           chartCanvasRef.current.width = cw;
@@ -1717,7 +1747,7 @@ export default function App() {
             chartContainerRef.current.scrollLeft = chartContainerRef.current.scrollWidth;
           }
         }
-        const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current, resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current));
+        const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current, resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current), goalCountRef.current);
         const linRange = computeLinRange(ci, chartMaxMsRef.current);
         drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cBarRange, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW, sideRef.current);
       }
