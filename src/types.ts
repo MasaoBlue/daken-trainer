@@ -52,11 +52,18 @@ export interface ScrInfo {
   // 押し / 引きへの読み替えは表示側で 1P / 2P に応じて行う
   avgNegMs: number | null;        // ↶ (dir < 0)
   avgPosMs: number | null;        // ↷ (dir > 0)
+  // 鍵盤だけ: 間隔を「押している時間」と「離している時間」に分けたときの、それぞれの平均。
+  // 離した時刻を拾えた入力だけで計算する
+  avgHoldMs: number | null;
+  avgGapMs: number | null;
 }
 
 export interface IntervalEntry {
   ms: number;
   dir: number;
+  // 鍵盤だけ: この間隔のうち、前の入力を押していた時間 (前の押し始め → 離す)。
+  // 残り (ms - holdMs) が離していた時間。離した時刻を拾えなかったときは無い
+  holdMs?: number;
 }
 
 export type ChallengeState = "idle" | "ready" | "running" | "done";

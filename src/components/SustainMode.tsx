@@ -10,6 +10,7 @@ import {
 } from "../constants";
 import type { ConstantState, SustainSettings } from "../types";
 import { TargetCountInput } from "./TargetCountInput";
+import { ShareOnX } from "./ShareOnX";
 
 // Sustain モード: 間隔の上限 (ms) より遅れずに入力し続ける。速いぶんには失敗にならない。
 // (Constant は目標間隔どおり = 速すぎても遅すぎても失敗。Sustain は遅れたときだけ失敗)
@@ -46,6 +47,7 @@ type EndReason = "clear" | "over" | "stopped";
 interface RunResult {
   reason: EndReason;
   endless: boolean;          // ∞ (何枚続くか) の run だったか
+  laneId: string;            // 入力したレーン ("SCR" / "KEY3" など。共有文の出し分けに使う)
   count: number;             // 上限以内で入力できた枚数
   failedMs: number | null;   // 失敗した interval (over 時のみ)
   overMs: number | null;     // そのうち上限を超えた量 (over 時のみ)
@@ -88,6 +90,8 @@ export default function SustainMode({
   settingsRef.current = settings;
   const bpmRef = useRef(bpm);
   bpmRef.current = bpm;
+  // 今の run で入力しているレーン (共有文で「スクラッチを回した / n鍵盤を連打した」を出し分ける)
+  const laneRef = useRef("SCR");
 
   const limitMs = () => resolveSustainLimitMs(settingsRef.current, bpmRef.current);
 
@@ -116,7 +120,7 @@ export default function SustainMode({
       // 手を止めて終わった場合は、既に入力が途切れているのでそのまま次を受け付ける
       armed: reason === "stopped",
       best: endless ? Math.max(v.best, v.count) : v.best,
-      result: { reason, endless, count: v.count, failedMs, overMs },
+      result: { reason, endless, laneId: laneRef.current, count: v.count, failedMs, overMs },
     });
   }, [update]);
 
@@ -166,6 +170,7 @@ export default function SustainMode({
     if (v.state === "running") return;
     if (v.state === "done" && !v.armed) return;
     switchGraphLane(laneId);
+    laneRef.current = laneId;
     update({ state: "running", armed: false, count: 1, result: null });
   }, [switchGraphLane, update]);
   useEffect(() => {
@@ -199,6 +204,19 @@ export default function SustainMode({
       );
     }
   }
+
+  // 共有するのは、目標を達成したとき (CLEAR!) と、無制限で 2 回以上続けたとき (FINISH!)。
+  // FAILED と、回数指定で手を止めたときは出さない
+  const shareText = result && (result.endless ? result.count >= 2 : result.reason === "clear")
+    ? (() => {
+        const act = result.laneId === "SCR"
+          ? t("tweetActScr", { n: result.count })
+          : t("tweetActKey", { n: result.count, key: result.laneId.replace("KEY", "") });
+        return settings.limitBy === "ms"
+          ? t("tweetSustainMs", { act, ms: limitForDisplay })
+          : t("tweetSustainNote", { act, bpm, div: settings.noteDiv, ms: limitForDisplay });
+      })()
+    : null;
 
   return (
     <Card className="h-fit shrink-0 w-[170px]">
@@ -300,9 +318,9 @@ export default function SustainMode({
           )}
         </div>
 
-        {/* 結果 + 次に何をすればよいか。高さは「判定 1 行 + 詳細 2 行 + 案内 1 行」ぶんで固定する
-            (状態が変わってもカードの高さが変わらないようにする。Constant と同じ) */}
-        <div className="h-[84px] flex flex-col justify-center gap-1 text-xs">
+        {/* 結果 + 次に何をすればよいか。高さは Constant と同じ値で固定する
+            (判定 1 行 + 詳細 2 行 + 共有ボタン + 案内 1 行。状態が変わってもカードの高さが変わらないようにする) */}
+        <div className="h-[114px] flex flex-col justify-center gap-1 text-xs">
           {result && (
             <div className={cn(
               "text-base font-bold text-center",
@@ -312,6 +330,7 @@ export default function SustainMode({
             </div>
           )}
           {detailLines}
+          {shareText !== null && <ShareOnX text={shareText} />}
           {state === "ready" && (
             <span className="animate-pulse text-center">{t("promptStart")}</span>
           )}

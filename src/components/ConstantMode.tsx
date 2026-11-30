@@ -6,6 +6,7 @@ import { emphasize } from "@/lib/emphasize";
 import { signedMs, type TFn } from "@/lib/i18n";
 import { CONSTANT_LEVELS, CONSTANT_NOTE_DIVS } from "../constants";
 import { TargetCountInput } from "./TargetCountInput";
+import { ShareOnX } from "./ShareOnX";
 import type { ConstantResult, ConstantSettings, ConstantState } from "../types";
 
 // Constant モード: 指定テンポ (BPM × 音符) の間隔を保ったまま、目標枚数を回し切る。
@@ -43,6 +44,7 @@ type EndReason = "clear" | "deviation" | "stopped";
 interface RunResult {
   reason: EndReason;
   endless: boolean;          // ∞ (何枚続くか) の run だったか
+  laneId: string;            // 入力したレーン ("SCR" / "KEY3" など。共有文の出し分けに使う)
   count: number;             // 許容幅内で回せた枚数
   devMs: number | null;      // 失敗した interval の target からのズレ (deviation 時のみ)
   // 失敗した interval が許容範囲の端をどれだけ越えたか (deviation 時のみ。画面にはこちらを出す)。
@@ -90,6 +92,8 @@ export default function ConstantMode({
   settingsRef.current = settings;
   const bpmRef = useRef(bpm);
   bpmRef.current = bpm;
+  // 今の run で入力しているレーン (共有文で「スクラッチを回した / n鍵盤を連打した」を出し分ける)
+  const laneRef = useRef("SCR");
   const intervalsRef = useRef<number[]>([]);
 
   const targetMs = () => 60000 / bpmRef.current / (settingsRef.current.noteDiv / 4);
@@ -125,7 +129,7 @@ export default function ConstantMode({
       // 手を止めて終わった場合は、既に入力が途切れているのでそのまま次を受け付ける
       armed: reason === "stopped",
       best: endless ? Math.max(v.best, v.count) : v.best,
-      result: { reason, endless, count: v.count, devMs, overMs, avgDevMs, maxDevMs },
+      result: { reason, endless, laneId: laneRef.current, count: v.count, devMs, overMs, avgDevMs, maxDevMs },
     });
 
     onComplete({
@@ -191,6 +195,7 @@ export default function ConstantMode({
     if (v.state === "done" && !v.armed) return;
     intervalsRef.current = [];
     switchGraphLane(laneId);
+    laneRef.current = laneId;
     update({ state: "running", armed: false, count: 1, result: null });
   }, [switchGraphLane, update]);
   useEffect(() => {
@@ -243,6 +248,18 @@ export default function ConstantMode({
       }
     }
   }
+
+  // 共有するのは、目標を達成したとき (CLEAR!) と、無制限で 2 回以上続けたとき (FINISH!)。
+  // FAILED と、回数指定で手を止めたときは出さない
+  const shareText = result && (result.endless ? result.count >= 2 : result.reason === "clear")
+    ? t("tweetConstant", {
+        act: result.laneId === "SCR"
+          ? t("tweetActScr", { n: result.count })
+          : t("tweetActKey", { n: result.count, key: result.laneId.replace("KEY", "") }),
+        bpm, div: settings.noteDiv, ms: Math.round(targetForDisplay * 10) / 10,
+        pct: Math.round(level.ratio * 100),
+      })
+    : null;
 
   return (
     <Card className="h-fit shrink-0 w-[170px]">
@@ -321,9 +338,9 @@ export default function ConstantMode({
         </div>
 
         {/* 結果 + 次に何をすればよいか。
-            高さは「判定 1 行 + 詳細 2 行 + 案内 1 行」ぶんで固定する。状態が変わっても
+            高さは「判定 1 行 + 詳細 2 行 + 共有ボタン + 案内 1 行」ぶんで固定する。状態が変わっても
             カードの高さが変わらないので、終了時に左カラムが伸びてスクロールバーが出ることがない。 */}
-        <div className="h-[84px] flex flex-col justify-center gap-1 text-xs">
+        <div className="h-[114px] flex flex-col justify-center gap-1 text-xs">
           {result && (
             <div className={cn(
               "text-base font-bold text-center",
@@ -333,6 +350,7 @@ export default function ConstantMode({
             </div>
           )}
           {detailLines}
+          {shareText !== null && <ShareOnX text={shareText} />}
           {state === "ready" && (
             <span className="animate-pulse text-center">{t("promptStart")}</span>
           )}

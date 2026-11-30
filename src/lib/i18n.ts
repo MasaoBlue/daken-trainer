@@ -31,8 +31,16 @@ const ja = {
   presses: "回数",
   perSec: "{v} 回/秒",
   avg: "平均 {ms}ms",
-  tweetKey: "{dur}で{n}回キーを叩いたよ！",
-  tweetScr: "{dur}で{n}回スクラッチしたよ！",
+  // {key} は連打した鍵盤の番号 (1〜7)
+  tweetKey: "{dur}で{key}鍵盤を{n}回連打したよ！",
+  tweetScr: "{dur}で{n}回スクラッチを回したよ！",
+  // Constant / Sustain の共有文。{act} には tweetActScr / tweetActKey (何を何回したか) が入る。
+  // {key} は連打した鍵盤の番号 (1〜7)
+  tweetActScr: "{n}回スクラッチを回したよ！",
+  tweetActKey: "{key}鍵盤を{n}回連打したよ！",
+  tweetConstant: "BPM{bpm}の{div}分({ms}ms)の誤差±{pct}%以内で{act}",
+  tweetSustainNote: "BPM{bpm}の{div}分({ms}ms)以内の間隔で{act}",
+  tweetSustainMs: "{ms}ms以内の間隔で{act}",
 
   note: "刻み(n分)",
   count: "回数",
@@ -73,6 +81,9 @@ const ja = {
   infoAvg: "平均間隔",
   scrPushAvg: "押し 平均",
   scrPullAvg: "引き 平均",
+  // 鍵盤の間隔の内訳。押下 = 押し始めから離すまで / 離し = 離してから次の押し始めまで
+  keyHoldAvg: "押下 平均",
+  keyGapAvg: "離し 平均",
   scaleMs: "間隔(ms)",
   scaleNote: "刻み(n分)",
   chartStart: "開始",
@@ -120,8 +131,13 @@ const en: Record<TextKey, string> = {
   presses: "Presses",
   perSec: "{v} / sec",
   avg: "Avg {ms}ms",
-  tweetKey: "{n} key presses in {dur}!",
+  tweetKey: "{n} presses on key {key} in {dur}!",
   tweetScr: "{n} scratches in {dur}!",
+  tweetActScr: "{n} scratches",
+  tweetActKey: "{n} presses on key {key}",
+  tweetConstant: "{act} at 1/{div} of BPM{bpm} ({ms}ms), all within ±{pct}%!",
+  tweetSustainNote: "{act}, every interval within 1/{div} of BPM{bpm} ({ms}ms)!",
+  tweetSustainMs: "{act}, every interval within {ms}ms!",
 
   note: "Note value",
   count: "Count",
@@ -161,6 +177,8 @@ const en: Record<TextKey, string> = {
   infoAvg: "Average",
   scrPushAvg: "Push avg",
   scrPullAvg: "Pull avg",
+  keyHoldAvg: "Hold avg",
+  keyGapAvg: "Gap avg",
   scaleMs: "Interval (ms)",
   scaleNote: "Note value (1/n)",
   chartStart: "Start",

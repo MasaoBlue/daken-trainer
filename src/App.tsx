@@ -585,6 +585,8 @@ function drawBarChart(
   avgLine: ChartAvgLine | null,
   // マウスを乗せている点の番号 (0 始まり)。乗せていないときは null
   hoverIdx: number | null,
+  // 鍵盤の内訳の線のうち、強調するほう。強調しないときは null
+  keyFocus: "hold" | "gap" | null,
 ) {
   ctx.clearRect(0, 0, w, h);
   ctx.fillStyle = "#111";
@@ -784,12 +786,45 @@ function drawBarChart(
       else if (!isFocus(d)) strokeDir(d, 0.2, 1);
     }
   }
+  // 鍵盤: 間隔の内訳の線を出すか。Constant のように縦軸を目標のまわりに拡大しているときは、
+  // 線が範囲の外に出るので描かない。強調 (keyFocus) は「押下 平均 / 離し 平均」の行に乗せている間
+  const showHold = graphLaneId !== "SCR" && !(scaleMode === "linear" && linMinMs > 0);
+  const kFocus = showHold ? keyFocus : null;
   // 主役: 全部をつなぐ線 (強調中は薄くする)
   ctx.strokeStyle = "#707070";
   ctx.lineWidth = 2;
-  ctx.globalAlpha = (focus === null ? 1.0 : 0.3) * hoverDim;
+  ctx.globalAlpha = (focus === null && kFocus === null ? 1.0 : 0.3) * hoverDim;
   strokeRuns(() => true);
   ctx.globalAlpha = 1.0;
+  // 鍵盤: 間隔の内訳を、間隔の線と同じ縦軸に重ねる。どちらも 0ms からの高さで描くので、
+  // 片方が変わってももう片方の位置は動かない (傾向を別々に読める)。
+  //   押している時間 = 実線 / 離している時間 = 点線。色はノーツの色。
+  // 離した時刻を拾えなかった入力では線を切る。2 本が近い値だと交差するので、
+  // 行に乗せている間はその線だけを濃くし、もう片方を薄くする
+  if (showHold) {
+    const strokeKey = (which: "hold" | "gap") => {
+      const focused = kFocus === which;
+      ctx.strokeStyle = laneAccentColor(graphLaneId, 0, side);
+      ctx.lineWidth = 1.5;
+      ctx.globalAlpha = (kFocus === null ? (which === "hold" ? 1.0 : 0.6) : focused ? 1.0 : 0.2) * hoverDim;
+      ctx.setLineDash(which === "gap" ? [3, 3] : []);
+      ctx.beginPath();
+      let penDown = false;
+      for (let i = 0; i < count; i++) {
+        const e = intervals[i];
+        if (e.ms === 0 || e.holdMs === undefined) { penDown = false; continue; }
+        const x = pointX(i), y = msToY(which === "hold" ? e.holdMs : e.ms - e.holdMs);
+        if (penDown) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+        penDown = true;
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1.0;
+    };
+    // 強調している線を後 (手前) に描く
+    if (kFocus === "hold") { strokeKey("gap"); strokeKey("hold"); }
+    else { strokeKey("hold"); strokeKey("gap"); }
+  }
   // 強調中の向きの線は、グレーの線より手前に濃く描く
   if (focus !== null) strokeDir(focus, 1.0, 1.5);
   // 各入力の点。全体表示で 1 回ぶんの幅が狭いときは小さくする。
@@ -956,7 +991,7 @@ export default function App() {
   // SCR/KEY どちらでも graphLane に一致した入力でのみ更新される。
   const [inputInfo, setInputInfo] = useState<ScrInfo>({
     count: 0, intervalMs: null, estimatedBpm: null, offsetMs: null, noteDivision: null,
-    avgIntervalMs: null, avgNoteDivision: null, avgNegMs: null, avgPosMs: null,
+    avgIntervalMs: null, avgNoteDivision: null, avgNegMs: null, avgPosMs: null, avgHoldMs: null, avgGapMs: null,
   });
   const [inputActive, setInputActive] = useState(false);
   const scrIntervalHistRef  = useRef<number[]>([]);
@@ -1042,6 +1077,10 @@ export default function App() {
   const graphLaneIntervalsRef = useRef<number[]>([]);
   // 向きごとの間隔の合計と件数 (押し / 引きの平均用)。graphLaneIntervalsRef と同じ範囲で集計する
   const graphLaneDirStatsRef = useRef({ negSum: 0, negN: 0, posSum: 0, posN: 0 });
+  // 鍵盤の「押している時間 / 離している時間」の集計 (離した時刻を拾えた入力だけ)
+  const graphLaneHoldStatsRef = useRef({ holdSum: 0, gapSum: 0, n: 0 });
+  // グラフのレーンの鍵盤を最後に離したときの、押していた時間 (ms)。次の押し始めで使って null に戻す
+  const graphLaneLastHoldRef = useRef<number | null>(null);
   // 1枚目の方向 (SCR でのみ意味がある。KEY は 0)
   const graphLaneFirstDirRef = useRef(0);
 
@@ -1069,6 +1108,8 @@ export default function App() {
   // 「平均間隔」の行にマウスを乗せている間、グラフに平均の線を出す。
   // 乗せている間も入力で平均は変わるので、値は描画のたびに最新を入れておく
   const chartAvgHoverRef = useRef(false);
+  // 鍵盤の内訳の線のうち、強調するほう (「押下 平均 / 離し 平均」の行にマウスを乗せている間だけ入る)
+  const chartKeyFocusRef = useRef<"hold" | "gap" | null>(null);
   // グラフでマウスを乗せている点の番号 (0 始まり)。ツールチップを出している間だけ入る
   const chartHoverIdxRef = useRef<number | null>(null);
   chartHoverIdxRef.current = chartTooltip ? chartTooltip.idx - 1 : null;
@@ -1125,7 +1166,8 @@ export default function App() {
   // 連打モード用カウント（チャレンジ統合版）
   const challengeKeyCountRef = useRef(0);
   const [challengeKeyCount, setChallengeKeyCount] = useState(0);
-  const [_challengeKeyLabel, setChallengeKeyLabel] = useState("");
+  // Challenge で連打している鍵盤のレーン ID ("KEY3" など)。共有文で鍵盤の番号を出すのに使う
+  const [challengeKeyLabel, setChallengeKeyLabel] = useState("");
   const challengeKeyLabelRef = useRef("");
 
   // Challenge を指定の状態に戻す (カウント・結果・入力種別を全てクリア)
@@ -1397,12 +1439,13 @@ export default function App() {
     graphLaneLastEventTimeRef.current = -Infinity;
     graphLaneIntervalsRef.current = [];
     graphLaneFirstDirRef.current = 0;
+    graphLaneLastHoldRef.current = null;
     intervalHistoryRef.current = [];
     challengeBarStartIdx.current = 0;
     challengeBarEndIdx.current = 0;
     setInputInfo({
       count: 0, intervalMs: null, estimatedBpm: null, offsetMs: null,
-      noteDivision: null, avgIntervalMs: null, avgNoteDivision: null, avgNegMs: null, avgPosMs: null,
+      noteDivision: null, avgIntervalMs: null, avgNoteDivision: null, avgNegMs: null, avgPosMs: null, avgHoldMs: null, avgGapMs: null,
     });
     setInputActive(false);
   }, []);
@@ -1489,12 +1532,16 @@ export default function App() {
         // graphLane の "last event time" は session reset 判定に使うので毎回更新
         const prevInputTime = graphLanePrevTimeRef.current;
         graphLaneLastEventTimeRef.current = nowJs;
+        // 前の入力を押していた時間 (鍵盤だけ。離す前に次が来たときは null)
+        const prevHoldMs = graphLaneLastHoldRef.current;
+        graphLaneLastHoldRef.current = null;
 
         // セッション開始 (graphLaneCount 0→1)
         if (graphLaneCountRef.current === 0) {
           graphLaneFirstDirRef.current = dir;
           graphLaneIntervalsRef.current = [];
           graphLaneDirStatsRef.current = { negSum: 0, negN: 0, posSum: 0, posN: 0 };
+          graphLaneHoldStatsRef.current = { holdSum: 0, gapSum: 0, n: 0 };
           if (challengeStateRef.current !== "running") {
             intervalHistoryRef.current = [{ ms: 0, dir }];
             challengeBarStartIdx.current = 0;
@@ -1522,10 +1569,18 @@ export default function App() {
           // 間隔は小数第 1 位まで (グラフ・判定・表示のすべてがこの値を使う)
           intervalMs = roundMs(nowJs - prevInputTime);
 
+          // 鍵盤: 間隔のうち、前の入力を押していた時間。間隔は JS の時刻、押していた時間は
+          // Rust の時刻から出していて僅かにずれるので、間隔を超えないようにする
+          const holdMs = laneId !== "SCR" && prevHoldMs !== null && prevHoldMs > 0
+            ? Math.min(intervalMs, roundMs(prevHoldMs)) : undefined;
           intervalHistoryRef.current = [
             ...intervalHistoryRef.current,
-            { ms: intervalMs, dir },
+            holdMs !== undefined ? { ms: intervalMs, dir, holdMs } : { ms: intervalMs, dir },
           ];
+          if (holdMs !== undefined) {
+            const hs = graphLaneHoldStatsRef.current;
+            hs.holdSum += holdMs; hs.gapSum += intervalMs - holdMs; hs.n += 1;
+          }
           if (challengeStateRef.current === "running") {
             challengeIntervalsRef.current.push({ ms: intervalMs, dir });
             challengeBarEndIdx.current = intervalHistoryRef.current.length;
@@ -1574,10 +1629,13 @@ export default function App() {
         void addedDummy;
         graphLanePrevTimeRef.current = nowJs;
         const dirStats = graphLaneDirStatsRef.current;
+        const holdStats = graphLaneHoldStatsRef.current;
         setInputInfo({
           count: graphLaneCountRef.current, intervalMs, estimatedBpm, offsetMs, noteDivision, avgIntervalMs, avgNoteDivision,
           avgNegMs: dirStats.negN > 0 ? roundMs(dirStats.negSum / dirStats.negN) : null,
           avgPosMs: dirStats.posN > 0 ? roundMs(dirStats.posSum / dirStats.posN) : null,
+          avgHoldMs: holdStats.n > 0 ? roundMs(holdStats.holdSum / holdStats.n) : null,
+          avgGapMs: holdStats.n > 0 ? roundMs(holdStats.gapSum / holdStats.n) : null,
         });
         setInputActive(true);
       };
@@ -1717,6 +1775,10 @@ export default function App() {
         if (last && last.end === null) {
           const holdMs = last.rustT !== undefined ? ev.t - last.rustT : 0;
           last.end = last.start + holdMs;
+          // グラフのレーンの鍵盤なら、押していた時間を次の入力のために覚えておく
+          if (resolved.laneId === graphLaneRef.current && resolved.laneId.startsWith("KEY") && last.rustT !== undefined) {
+            graphLaneLastHoldRef.current = holdMs;
+          }
         }
       } else if (ev.kind === "AxisMove") {
         const ch = getOrCreateChannel(ev.source, resolved.laneId, resolved.kind);
@@ -1779,7 +1841,7 @@ export default function App() {
               : null;
             const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current, resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current), goalCountRef.current, freeTargetDivRef.current);
             const linRange = computeLinRange(ci, chartMaxMsRef.current);
-            drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cbr, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW, sideRef.current, chartEmphasisDirRef.current, currentAvgLine(), chartHoverIdxRef.current);
+            drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cbr, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW, sideRef.current, chartEmphasisDirRef.current, currentAvgLine(), chartHoverIdxRef.current, chartKeyFocusRef.current);
           }
         }
       });
@@ -1959,7 +2021,7 @@ export default function App() {
         const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current, resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current), goalCountRef.current, freeTargetDivRef.current);
         const linRange = computeLinRange(ci, chartMaxMsRef.current);
         const avgLine = currentAvgLine();
-        const hoverY = drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cBarRange, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW, sideRef.current, chartEmphasisDirRef.current, avgLine, chartHoverIdxRef.current);
+        const hoverY = drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cBarRange, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW, sideRef.current, chartEmphasisDirRef.current, avgLine, chartHoverIdxRef.current, chartKeyFocusRef.current);
         placeChartTooltip(hoverY);
         // 縦軸の数字は別の canvas なので、平均の線の出し入れ・値の変化があったときだけ描き直す
         const avgKey = avgLine ? `${avgLine.ms}|${avgLine.color}` : "";
@@ -2335,7 +2397,7 @@ export default function App() {
                 <a
                   href={`https://twitter.com/intent/tweet?text=${encodeURIComponent(
                     challengeInputType === "key"
-                      ? t("tweetKey", { dur: challengeResult.duration === 60 ? "1m" : `${challengeResult.duration}s`, n: challengeResult.count })
+                      ? t("tweetKey", { dur: challengeResult.duration === 60 ? "1m" : `${challengeResult.duration}s`, n: challengeResult.count, key: challengeKeyLabel.replace("KEY", "") })
                         + `\n${t("perSec", { v: (challengeResult.count / challengeResult.duration).toFixed(1) })}`
                         + "\n#daken_trainer"
                       : t("tweetScr", { dur: challengeResult.duration === 60 ? "1m" : `${challengeResult.duration}s`, n: challengeResult.count })
@@ -2768,6 +2830,29 @@ export default function App() {
             {/* 押し / 引きの平均。色見本がグラフの凡例を兼ねる。押しを先に並べる
                 (1P は ↶ = -1 が押し、2P は ↷ = +1 が押し)。鍵盤には押し引きが無いので Scratch のときだけ出す。
                 欄の高さはグラフの高さで決まるので、出し入れしてもカードの高さは変わらない */}
+            {/* 鍵盤: 間隔の内訳 (押している時間 / 離している時間) の平均。色見本はグラフの線に対応する
+                (濃い = 実線 = 押している時間 / 薄い = 点線 = 離している時間)。
+                マウスを乗せると、グラフのその線を濃くする */}
+            {graphLane !== "SCR" && (
+            <div className="flex flex-col gap-1.5 border-t border-border pt-1.5">
+              {([["keyHoldAvg", inputInfo.avgHoldMs, 1, "hold"], ["keyGapAvg", inputInfo.avgGapMs, 0.6, "gap"]] as const).map(([key, v, alpha, which]) => (
+                <div
+                  key={key}
+                  className="group flex items-center justify-between cursor-default -mx-2 px-2 -my-0.5 py-0.5 rounded hover:bg-white/10"
+                  onMouseEnter={() => { chartKeyFocusRef.current = which; }}
+                  onMouseLeave={() => { chartKeyFocusRef.current = null; }}
+                >
+                  <span className="flex items-center gap-1 text-xs text-muted-foreground group-hover:text-white">
+                    <span className="w-2.5 h-1 shrink-0" style={{ background: laneAccentColor(graphLane, 0, side), opacity: alpha }} />
+                    {t(key)}
+                  </span>
+                  <span className={`text-xs tabular-nums font-mono ${inputActive ? "text-white" : "text-zinc-400"}`}>
+                    {v !== null ? `${fmtMs(v)}ms` : "—"}
+                  </span>
+                </div>
+              ))}
+            </div>
+            )}
             {graphLane === "SCR" && (
             <div className="flex flex-col gap-1.5 border-t border-border pt-1.5">
               {(side === "1P" ? [-1, 1] : [1, -1]).map((dir, i) => {
