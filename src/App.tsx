@@ -778,7 +778,9 @@ function drawBarChart(
   // 補助: 押し / 引きそれぞれの線 (強調中は、強調しない向きだけをここで薄く描く)
   if (graphLaneId === "SCR") {
     for (const d of [-1, 1]) {
-      if (focus === null) strokeDir(d, 0.45, 1);
+      // 全体の平均の線を出している間 (「平均間隔」の行) は、全体の推移であるグレーの線を
+      // 読ませたいので、向きごとの線は薄くする
+      if (focus === null) strokeDir(d, avgLine !== null ? 0.15 : 0.45, 1);
       else if (!isFocus(d)) strokeDir(d, 0.2, 1);
     }
   }
@@ -789,7 +791,7 @@ function drawBarChart(
   strokeRuns(() => true);
   ctx.globalAlpha = 1.0;
   // 強調中の向きの線は、グレーの線より手前に濃く描く
-  if (focus !== null) strokeDir(focus, 1.0, 2);
+  if (focus !== null) strokeDir(focus, 1.0, 1.5);
   // 各入力の点。全体表示で 1 回ぶんの幅が狭いときは小さくする。
   // 強調中は、強調しない向きの点を先に薄く描き、強調する向きの点を最後に描く
   const pointR = barW >= 6 ? 2 : 1.2;

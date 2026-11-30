@@ -45,6 +45,9 @@ interface RunResult {
   endless: boolean;          // ∞ (何枚続くか) の run だったか
   count: number;             // 許容幅内で回せた枚数
   devMs: number | null;      // 失敗した interval の target からのズレ (deviation 時のみ)
+  // 失敗した interval が許容範囲の端をどれだけ越えたか (deviation 時のみ。画面にはこちらを出す)。
+  // 遅すぎ = 上限からの超過 (+) / 速すぎ = 下限からの超過 (−)
+  overMs: number | null;
   avgDevMs: number | null;   // 成功 interval の平均ズレ
   maxDevMs: number | null;   // 成功 interval の最大ズレ (符号付き)
 }
@@ -112,13 +115,17 @@ export default function ConstantMode({
     const avgDevMs = devs.length > 0 ? devs.reduce((a, b) => a + b, 0) / devs.length : null;
     const maxDevMs = devs.length > 0 ? devs.reduce((a, b) => Math.abs(b) > Math.abs(a) ? b : a, 0) : null;
     const endless = s.targetCount === null;
+    // 許容範囲の端 (target ± 許容幅) からの超過。丸めで 0.0 にならないよう、最小でも 0.1ms にする
+    const tol = target * s.thresholdRatio;
+    const overMs = devMs === null ? null
+      : devMs < 0 ? Math.min(-0.1, devMs + tol) : Math.max(0.1, devMs - tol);
 
     update({
       state: "done",
       // 手を止めて終わった場合は、既に入力が途切れているのでそのまま次を受け付ける
       armed: reason === "stopped",
       best: endless ? Math.max(v.best, v.count) : v.best,
-      result: { reason, endless, count: v.count, devMs, avgDevMs, maxDevMs },
+      result: { reason, endless, count: v.count, devMs, overMs, avgDevMs, maxDevMs },
     });
 
     onComplete({
@@ -203,12 +210,13 @@ export default function ConstantMode({
   // 優先順: 失敗理由 → 平均ズレ → 最大ズレ
   const detailLines: ReactNode[] = [];
   if (result) {
-    if (result.reason === "deviation" && result.devMs !== null) {
+    // 失敗理由の数値は、目標からのズレではなく、許容範囲の上限 / 下限をどれだけ越えたか
+    if (result.reason === "deviation" && result.devMs !== null && result.overMs !== null) {
       detailLines.push(
         <div key="dev" className="flex items-baseline justify-center gap-2">
           <span className="text-muted-foreground tabular-nums">{t("nth", { n: result.count + 1 })}</span>
           <span className={cn("font-bold tabular-nums", result.devMs < 0 ? "text-blue-400" : "text-red-400")}>
-            {result.devMs < 0 ? "FAST" : "SLOW"} {signedMs(result.devMs)}
+            {result.devMs < 0 ? "FAST" : "SLOW"} {signedMs(result.overMs)}
           </span>
         </div>,
       );
