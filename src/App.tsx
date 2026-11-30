@@ -205,7 +205,7 @@ function drawTimeline(
       }
       if (span.end !== null) {
         const endMarkerTop    = Math.max(drawTop, HEADER_H);
-        const endMarkerBottom = Math.min(drawTop + 3, BODY_BOTTOM);
+        const endMarkerBottom = Math.min(drawTop + 1, BODY_BOTTOM);
         if (endMarkerBottom > endMarkerTop) {
           ctx.globalAlpha = 0.06; ctx.fillStyle = color;
           ctx.fillRect(lx + 1, endMarkerTop, lw - 2, endMarkerBottom - endMarkerTop);
