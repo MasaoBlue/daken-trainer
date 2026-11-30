@@ -689,7 +689,8 @@ function drawBarChart(
       const y = msToY(ms);
       if (y < PAD_T || y > PAD_T + plotH) return;
       ctx.strokeStyle = color;
-      ctx.globalAlpha = 0.8;
+      // 平均の線を出している間は、Free の基準線と同じく薄くする
+      ctx.globalAlpha = 0.8 * guideDim;
       ctx.lineWidth = 1.5;
       ctx.setLineDash(dash);
       ctx.beginPath(); ctx.moveTo(plotX, y); ctx.lineTo(w, y); ctx.stroke();
@@ -1071,8 +1072,8 @@ export default function App() {
   chartHoverIdxRef.current = chartTooltip ? chartTooltip.idx - 1 : null;
   // ツールチップの要素。大きさを測って、点に重ならず、グラフの表示範囲に収まる位置に置く。
   // 描画ループから毎フレーム呼ぶ (点の高さは描画のときに決まるので) ため、ref だけを読む。
-  // 横: 点の真上を基本に、左は縦軸の数字の右、右は表示範囲の右端で止める。
-  // 縦: 点の上に離して置く。上に収まらないときは点の下に回す。
+  // 横: 点の右に離して置く (点を通る縦線に掛けない)。右に収まらないときは点の左に回す。
+  // 縦: 点の上に離して置く (同じ高さに並ぶ隣の点に掛けない)。上に収まらないときは点の下に回す。
   //     「開始」の目印は点を持たないので、カーソルの位置を基準にする
   const chartTooltipRef = useRef<HTMLDivElement>(null);
   const chartTooltipPosRef = useRef(chartTooltip);
@@ -1083,8 +1084,9 @@ export default function App() {
     const tip = chartTooltipPosRef.current;
     if (!el || !cont || !tip) return;
     const tw = el.offsetWidth, th = el.offsetHeight;
-    const maxLeft = Math.max(CHART_PAD_L, cont.clientWidth - tw);
-    const left = Math.min(maxLeft, Math.max(CHART_PAD_L, tip.x - cont.scrollLeft - tw / 2));
+    const px = tip.x - cont.scrollLeft;
+    const right = px + 8;
+    const left = right + tw <= cont.clientWidth ? right : Math.max(CHART_PAD_L, px - 8 - tw);
     const anchorY = pointY ?? tip.y;
     const above = anchorY - 10 - th;
     const top = above >= 0 ? above : Math.min(CHART_H - th, anchorY + (pointY !== null ? 10 : 18));
