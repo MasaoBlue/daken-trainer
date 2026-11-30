@@ -347,8 +347,7 @@ type ChartGuide = {
 };
 
 // 平均の線 (数値欄の「平均間隔」「押し 平均」「引き 平均」にマウスを乗せている間だけ出す)。
-// dimAll: 入力の線と点をすべて薄くするか (全体の平均のとき。押し / 引きのときは、その向きの強調に任せる)
-type ChartAvgLine = { ms: number; color: string; dimAll: boolean };
+type ChartAvgLine = { ms: number; color: string };
 
 // Constant は target+許容ライン、Sustain は上限ラインの情報を返す。それ以外のモードは null
 function computeConstantInfo(
@@ -584,6 +583,8 @@ function drawBarChart(
   emphasisDir: number | null,
   // 平均の線。出さないときは null
   avgLine: ChartAvgLine | null,
+  // マウスを乗せている点の番号 (0 始まり)。乗せていないときは null
+  hoverIdx: number | null,
 ) {
   ctx.clearRect(0, 0, w, h);
   ctx.fillStyle = "#111";
@@ -627,12 +628,15 @@ function drawBarChart(
 
   // 平均の線を出しているか (間隔(ms) 表示で縦軸の範囲外にあるときは出さない)。
   // 出している間は、平均の線が読めるよう、Free の基準線を薄くする (guideDim)。
-  // 全体の平均のときは、入力の線・点も薄くする (avgDim)。押し / 引きの平均のときは、
-  // その向きの強調 (focus) が既に他を薄くしているので、重ねては薄くしない
+  // 入力の線・点は薄くしない
   const avgShown = avgLine !== null
     && (scaleMode !== "linear" || (avgLine.ms >= linMinMs && avgLine.ms <= linMaxMs));
   const guideDim = avgShown ? 0.4 : 1.0;
-  const avgDim = avgShown && avgLine.dimAll ? 0.4 : 1.0;
+  // マウスを乗せている点 (ツールチップを出している点)。その点だけを濃く残し、
+  // 他の点と線を薄くする (hoverDim)。「開始」の目印は点を持たないので対象外
+  const hovered = hoverIdx !== null && hoverIdx >= 0 && hoverIdx < count && intervals[hoverIdx].ms !== 0
+    ? hoverIdx : null;
+  const hoverDim = hovered !== null ? 0.4 : 1.0;
 
   // Y軸リファレンスライン (ラベルは drawYAxisLabels に分離)
   if (scaleMode === "linear") {
@@ -765,7 +769,7 @@ function drawBarChart(
   const isFocus = (dir: number) => focus !== null && (dir > 0) === (focus > 0);
   const strokeDir = (d: number, alpha: number, width: number) => {
     ctx.strokeStyle = laneAccentColor("SCR", d, side);
-    ctx.globalAlpha = alpha * avgDim;
+    ctx.globalAlpha = alpha * hoverDim;
     ctx.lineWidth = width;
     strokeRuns(e => (e.dir > 0) === (d > 0));
     ctx.globalAlpha = 1.0;
@@ -780,7 +784,7 @@ function drawBarChart(
   // 主役: 全部をつなぐ線 (強調中は薄くする)
   ctx.strokeStyle = "#707070";
   ctx.lineWidth = 2;
-  ctx.globalAlpha = (focus === null ? 1.0 : 0.3) * avgDim;
+  ctx.globalAlpha = (focus === null ? 1.0 : 0.3) * hoverDim;
   strokeRuns(() => true);
   ctx.globalAlpha = 1.0;
   // 強調中の向きの線は、グレーの線より手前に濃く描く
@@ -794,13 +798,25 @@ function drawBarChart(
       if (ms === 0) continue;
       if (focus !== null && isFocus(dir) !== (pass === 1)) continue;
       ctx.fillStyle = laneAccentColor(graphLaneId, dir, side);
-      ctx.globalAlpha = (focus !== null && pass === 0 ? 0.3 : 1.0) * avgDim;
+      ctx.globalAlpha = (focus !== null && pass === 0 ? 0.3 : 1.0) * hoverDim;
       ctx.beginPath();
       ctx.arc(pointX(i), msToY(ms), pointR, 0, Math.PI * 2);
       ctx.fill();
     }
   }
   ctx.globalAlpha = 1.0;
+  // マウスを乗せている点は、薄くした他の点の上に元の濃さで描き直す。
+  // どの回かが下の軸まで追えるよう、点と同じ色の薄い縦線を先に引く
+  if (hovered !== null) {
+    const e = intervals[hovered];
+    ctx.fillStyle = laneAccentColor(graphLaneId, e.dir, side);
+    ctx.globalAlpha = 0.35;
+    ctx.fillRect(Math.round(pointX(hovered) - 0.5), PAD_T, 1, plotH);
+    ctx.globalAlpha = 1.0;
+    ctx.beginPath();
+    ctx.arc(pointX(hovered), msToY(e.ms), pointR, 0, Math.PI * 2);
+    ctx.fill();
+  }
   // 平均の線 (数値欄の平均の行にマウスを乗せている間だけ)。点線で、一番手前に描く。
   // 色は呼び出し側が決める: 全体の平均は明るいグレー (入力の線と同じ無彩色の仲間。
   // 白の実線は Free の基準線)、押し / 引きの平均はその向きの色
@@ -864,6 +880,8 @@ function drawBarChart(
       ctx.globalAlpha = 1.0;
     }
   }
+  // マウスを乗せている点の高さ (ツールチップを点に重ねないために呼び出し側で使う)
+  return hovered !== null ? msToY(intervals[hovered].ms) : null;
 }
 
 // ---- 音符区分ヘルパー (lib/noteUtils.tsからimport) -------------------------
@@ -1048,6 +1066,31 @@ export default function App() {
   // 「平均間隔」の行にマウスを乗せている間、グラフに平均の線を出す。
   // 乗せている間も入力で平均は変わるので、値は描画のたびに最新を入れておく
   const chartAvgHoverRef = useRef(false);
+  // グラフでマウスを乗せている点の番号 (0 始まり)。ツールチップを出している間だけ入る
+  const chartHoverIdxRef = useRef<number | null>(null);
+  chartHoverIdxRef.current = chartTooltip ? chartTooltip.idx - 1 : null;
+  // ツールチップの要素。大きさを測って、点に重ならず、グラフの表示範囲に収まる位置に置く。
+  // 描画ループから毎フレーム呼ぶ (点の高さは描画のときに決まるので) ため、ref だけを読む。
+  // 横: 点の真上を基本に、左は縦軸の数字の右、右は表示範囲の右端で止める。
+  // 縦: 点の上に離して置く。上に収まらないときは点の下に回す。
+  //     「開始」の目印は点を持たないので、カーソルの位置を基準にする
+  const chartTooltipRef = useRef<HTMLDivElement>(null);
+  const chartTooltipPosRef = useRef(chartTooltip);
+  chartTooltipPosRef.current = chartTooltip;
+  const placeChartTooltip = (pointY: number | null) => {
+    const el = chartTooltipRef.current;
+    const cont = chartContainerRef.current;
+    const tip = chartTooltipPosRef.current;
+    if (!el || !cont || !tip) return;
+    const tw = el.offsetWidth, th = el.offsetHeight;
+    const maxLeft = Math.max(CHART_PAD_L, cont.clientWidth - tw);
+    const left = Math.min(maxLeft, Math.max(CHART_PAD_L, tip.x - cont.scrollLeft - tw / 2));
+    const anchorY = pointY ?? tip.y;
+    const above = anchorY - 10 - th;
+    const top = above >= 0 ? above : Math.min(CHART_H - th, anchorY + (pointY !== null ? 10 : 18));
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
+  };
   const latestInfoRef = useRef(inputInfo);
   latestInfoRef.current = inputInfo;
   // 今グラフに出す平均の線 (描画ループから呼ぶので ref だけを読む)。
@@ -1055,12 +1098,12 @@ export default function App() {
   const currentAvgLine = (): ChartAvgLine | null => {
     const info = latestInfoRef.current;
     if (chartAvgHoverRef.current) {
-      return info.avgIntervalMs !== null ? { ms: info.avgIntervalMs, color: "#c8c8c8", dimAll: true } : null;
+      return info.avgIntervalMs !== null ? { ms: info.avgIntervalMs, color: "#c8c8c8" } : null;
     }
     const d = chartEmphasisDirRef.current;
     if (d !== null && graphLaneRef.current === "SCR") {
       const v = d < 0 ? info.avgNegMs : info.avgPosMs;
-      return v !== null ? { ms: v, color: laneAccentColor("SCR", d, sideRef.current), dimAll: false } : null;
+      return v !== null ? { ms: v, color: laneAccentColor("SCR", d, sideRef.current) } : null;
     }
     return null;
   };
@@ -1732,7 +1775,7 @@ export default function App() {
               : null;
             const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current, resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current), goalCountRef.current, freeTargetDivRef.current);
             const linRange = computeLinRange(ci, chartMaxMsRef.current);
-            drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cbr, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW, sideRef.current, chartEmphasisDirRef.current, currentAvgLine());
+            drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cbr, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW, sideRef.current, chartEmphasisDirRef.current, currentAvgLine(), chartHoverIdxRef.current);
           }
         }
       });
@@ -1912,7 +1955,8 @@ export default function App() {
         const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current, resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current), goalCountRef.current, freeTargetDivRef.current);
         const linRange = computeLinRange(ci, chartMaxMsRef.current);
         const avgLine = currentAvgLine();
-        drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cBarRange, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW, sideRef.current, chartEmphasisDirRef.current, avgLine);
+        const hoverY = drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cBarRange, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW, sideRef.current, chartEmphasisDirRef.current, avgLine, chartHoverIdxRef.current);
+        placeChartTooltip(hoverY);
         // 縦軸の数字は別の canvas なので、平均の線の出し入れ・値の変化があったときだけ描き直す
         const avgKey = avgLine ? `${avgLine.ms}|${avgLine.color}` : "";
         if (avgKey !== axisAvgKeyRef.current && axisCtxRef.current) {
@@ -2706,12 +2750,13 @@ export default function App() {
                 {inputInfo.intervalMs !== null ? `${fmtMs(inputInfo.intervalMs)}ms` : "—"}
               </span>
             </div>
+            {/* マウスを乗せるとグラフに平均の線が出る行。乗っていることが分かるよう、背景を付けて見出しを白くする */}
             <div
-              className="flex items-center justify-between cursor-default"
+              className="group flex items-center justify-between cursor-default -mx-2 px-2 -my-0.5 py-0.5 rounded hover:bg-white/10"
               onMouseEnter={() => { chartAvgHoverRef.current = true; }}
               onMouseLeave={() => { chartAvgHoverRef.current = false; }}
             >
-              <span className="text-xs text-muted-foreground">{t("infoAvg")}</span>
+              <span className="text-xs text-muted-foreground group-hover:text-white">{t("infoAvg")}</span>
               <span className={`text-xs tabular-nums font-mono ${inputActive ? "text-white" : "text-zinc-400"}`}>
                 {inputInfo.avgIntervalMs !== null ? `${fmtMs(inputInfo.avgIntervalMs)}ms` : "—"}
               </span>
@@ -2726,11 +2771,11 @@ export default function App() {
                 return (
                   <div
                     key={dir}
-                    className="flex items-center justify-between cursor-default"
+                    className="group flex items-center justify-between cursor-default -mx-2 px-2 -my-0.5 py-0.5 rounded hover:bg-white/10"
                     onMouseEnter={() => { chartEmphasisDirRef.current = dir; }}
                     onMouseLeave={() => { chartEmphasisDirRef.current = null; }}
                   >
-                    <span className="flex items-center gap-1 text-xs text-muted-foreground">
+                    <span className="flex items-center gap-1 text-xs text-muted-foreground group-hover:text-white">
                       <span className="w-2.5 h-1 shrink-0" style={{ background: laneAccentColor("SCR", dir, side) }} />
                       {t(i === 0 ? "scrPushAvg" : "scrPullAvg")}
                     </span>
@@ -2769,17 +2814,21 @@ export default function App() {
                   if (barIdx >= 0 && barIdx < intervals.length) {
                     const entry = intervals[barIdx];
                     const barCenterX = CHART_PAD_L + barIdx * barW + barW / 2;
-                    setChartTooltip({ x: barCenterX, y: e.clientY - rect.top - 8, entry, idx: barIdx + 1 });
+                    setChartTooltip({ x: barCenterX, y: e.clientY - rect.top, entry, idx: barIdx + 1 });
                   } else {
                     setChartTooltip(null);
                   }
                 }}
                 onMouseLeave={() => setChartTooltip(null)}
               />
+            </div>
+            {/* ツールチップ。横スクロールの枠の外に置く (枠の中だと端で切れる)。
+                位置は描画ループが毎フレーム決める (placeChartTooltip)。それまでの 1 フレームは画面の外に置く */}
               {chartTooltip && (
                 <div
-                  className="pointer-events-none absolute z-10 border border-zinc-600 rounded px-2 py-1 text-xs whitespace-nowrap -translate-x-1/2"
-                  style={{ left: chartTooltip.x, top: chartTooltip.y - 36, background: "rgba(20,20,20,0.95)" }}
+                  ref={chartTooltipRef}
+                  className="pointer-events-none absolute z-10 border border-zinc-600 rounded px-2 py-1 text-xs whitespace-nowrap"
+                  style={{ left: -9999, top: 0, background: "rgba(20,20,20,0.95)" }}
                 >
                   <span className="text-muted-foreground">#{chartTooltip.idx}</span>
                   {graphLane === "SCR" && (
@@ -2798,7 +2847,6 @@ export default function App() {
                   )}
                 </div>
               )}
-            </div>
             {/* Y軸ラベル overlay: 横スクロールしても常に左端に固定表示 */}
             <canvas
               ref={axisCanvasRef}
