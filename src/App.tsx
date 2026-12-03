@@ -36,6 +36,7 @@ import { detectLang, makeT, type Lang, type TextKey } from "./lib/i18n";
 import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import DrillMode from "./components/DrillMode";
+import { KeyStateIcon } from "@/components/KeyStateIcon";
 import { emphasize } from "@/lib/emphasize";
 import ConstantMode from "./components/ConstantMode";
 import SustainMode from "./components/SustainMode";
@@ -190,7 +191,7 @@ function drawTimeline(
       const bodyTop    = Math.max(drawTop, HEADER_H);
       const bodyBottom = Math.min(drawBottom - TICK_H, BODY_BOTTOM);
       if (bodyBottom > bodyTop) {
-        ctx.globalAlpha = 0.12; ctx.fillStyle = color;
+        ctx.globalAlpha = 0.22; ctx.fillStyle = color;
         ctx.fillRect(lx + 1, bodyTop, lw - 2, bodyBottom - bodyTop);
         ctx.globalAlpha = 1.0;
       }
@@ -380,15 +381,18 @@ function computeConstantInfo(
 }
 
 // 現在の linear モード Y軸 range を決定する
-// - Constant モード時: 許容比率 (±X%) に合わせて zoom (threshold ラインがハミ出ないよう
-//   許容幅の +15% を表示)
+// - focus が true のとき (Constant / Sustain で縦軸の上限に「フォーカス」を選んでいる):
+//   - Constant: 許容比率 (±X%) に合わせて zoom (threshold ラインがハミ出ないよう許容幅の外側も表示)
+//   - Sustain: 上限の線のまわり
 // - それ以外: 0ms 〜 (chartMaxMs - 1)。0 から始めるのは、上端に 0 の目盛り線を出すため。
 //   chartMaxMs はユーザーが選ぶ縦軸の上限
 //   (連皿しきい値「最大間隔」とは独立。表示だけに効き、カウントには影響しない)
 function computeLinRange(
   constantInfo: ChartGuide | null,
   chartMaxMs: number,
+  focus: boolean,
 ): { minMs: number; maxMs: number } {
+  if (!focus) return { minMs: 0, maxMs: Math.max(2, chartMaxMs - 1) };
   if (constantInfo?.limitOnly) {
     // Sustain: 0ms 〜 上限の 1.5 倍。上限の線が下から 1/3 の高さに来る
     // (線を越えたバーの伸びと、届かなかったバーの両方が読める)
@@ -462,8 +466,9 @@ function drawYAxisLabels(
       ctx.fillText(text, plotX - 6, y + 4);
       drawYTick(y, color);
     };
-    if (constantInfo && !constantInfo.limitOnly && !constantInfo.targetOnly) {
-      // Constant モード: 上下限 (オレンジ) と目標 (黄) のみ、小数表示
+    if (constantInfo && !constantInfo.limitOnly && !constantInfo.targetOnly && linMinMs > 0) {
+      // Constant モード (フォーカス表示): 上下限 (オレンジ) と目標 (黄) のみ、小数表示。
+      // 0ms からの表示のときは 3 つの数字が重なるので、下の通常の目盛り + 目標の数字だけにする
       drawLabel(constantInfo.lowerMs, "#f64", true);
       drawLabel(constantInfo.upperMs, "#f64", true);
       drawLabel(constantInfo.targetMs, "#ff3", true);
@@ -485,7 +490,7 @@ function drawYAxisLabels(
       // Sustain モード: 上限 (オレンジ)。刻み指定で端数が出るときだけ小数表示
       // Free の基準線は白 (目標ではなく物差しなので、色は使わない)
       if (constantInfo && guideInRange) {
-        drawLabel(constantInfo.targetMs, constantInfo.targetOnly ? "#e8e8e8" : "#f64", !Number.isInteger(constantInfo.targetMs));
+        drawLabel(constantInfo.targetMs, constantInfo.targetOnly ? "#e8e8e8" : constantInfo.limitOnly ? "#f64" : "#ff3", !Number.isInteger(constantInfo.targetMs));
       }
     }
     // 平均の値 (薄くせずに出す)。間隔(ms) 表示のときだけ (刻み表示の軸は n分 なので ms は出さない)
@@ -642,8 +647,8 @@ function drawBarChart(
 
   // Y軸リファレンスライン (ラベルは drawYAxisLabels に分離)
   if (scaleMode === "linear") {
-    if (constantInfo === null || constantInfo.limitOnly || constantInfo.targetOnly) {
-      // 通常 linear (Sustain / Free の目標線ありも同じ): tick はレンジに応じて適応的に
+    if (constantInfo === null || constantInfo.limitOnly || constantInfo.targetOnly || linMinMs === 0) {
+      // 通常 linear (Sustain / Free の目標線あり / Constant の 0ms からの表示も同じ): tick はレンジに応じて適応的に
       const TICK_STEP_MS = pickTickStep(linMaxMs - linMinMs);
       const TICK_COLOR = "#888";
       const firstTick = Math.ceil(linMinMs / TICK_STEP_MS) * TICK_STEP_MS;
@@ -666,7 +671,7 @@ function drawBarChart(
         ctx.setLineDash([]);
       }
     }
-    // Constant モード時の通常 tick は省略 (上下限+目標の 3 本のみ描画)
+    // Constant モードのフォーカス表示では通常 tick は省略 (上下限+目標の 3 本のみ描画)
   } else {
     // log: 音符区分リファレンスライン (lineのみ)
     for (const { d, ms } of noteRefMs) {
@@ -688,6 +693,8 @@ function drawBarChart(
   // Constant モード: 上限 / 目標 / 下限 の 3 本
   if (constantInfo) {
     const drawLine = (ms: number, color: string, dash: number[]) => {
+      // 間隔(ms) 表示で縦軸の範囲外にあるときは、端に張り付かせず出さない
+      if (scaleMode === "linear" && (ms < linMinMs || ms > linMaxMs)) return;
       const y = msToY(ms);
       if (y < PAD_T || y > PAD_T + plotH) return;
       ctx.strokeStyle = color;
@@ -806,7 +813,7 @@ function drawBarChart(
       const focused = kFocus === which;
       ctx.strokeStyle = laneAccentColor(graphLaneId, 0, side);
       ctx.lineWidth = 1.5;
-      ctx.globalAlpha = (kFocus === null ? (which === "hold" ? 1.0 : 0.6) : focused ? 1.0 : 0.2) * hoverDim;
+      ctx.globalAlpha = (kFocus === null ? (which === "hold" ? 1.0 : 0.9) : focused ? 1.0 : 0.2) * hoverDim;
       ctx.setLineDash(which === "gap" ? [3, 3] : []);
       ctx.beginPath();
       let penDown = false;
@@ -836,7 +843,8 @@ function drawBarChart(
       if (ms === 0) continue;
       if (focus !== null && isFocus(dir) !== (pass === 1)) continue;
       ctx.fillStyle = laneAccentColor(graphLaneId, dir, side);
-      ctx.globalAlpha = (focus !== null && pass === 0 ? 0.3 : 1.0) * hoverDim;
+      // 鍵盤の内訳の線を強調している間は、間隔の点もグレーの線と同じだけ薄くする
+      ctx.globalAlpha = ((focus !== null && pass === 0) || kFocus !== null ? 0.3 : 1.0) * hoverDim;
       ctx.beginPath();
       ctx.arc(pointX(i), msToY(ms), pointR, 0, Math.PI * 2);
       ctx.fill();
@@ -1059,6 +1067,11 @@ export default function App() {
   // 縦軸の上限 (間隔(ms) 表示のとき。Constant は目標間隔まわりを自動拡大するので対象外)
   const [chartMaxMs, setChartMaxMs] = useState<number>(CHART_MAX_MS_DEFAULT);
   const chartMaxMsRef = useRef<number>(CHART_MAX_MS_DEFAULT);
+  // Constant / Sustain の縦軸: true = 目標や上限の線のまわりに拡大する (フォーカス) /
+  // false = Free と同じく 0ms から chartMaxMs まで。Free / Challenge では使わない。
+  // 保存はしない。モードを切り替えるたび (起動時も) フォーカスに戻す
+  const [chartFocus, setChartFocus] = useState(true);
+  const chartFocusRef = useRef(true);
 
   // 表示言語 (config 読み込みまではロケールから決めた値)
   const [lang, setLang] = useState<Lang>(detectLang);
@@ -1149,6 +1162,12 @@ export default function App() {
     if (d !== null && graphLaneRef.current === "SCR") {
       const v = d < 0 ? info.avgNegMs : info.avgPosMs;
       return v !== null ? { ms: v, color: laneAccentColor("SCR", d, sideRef.current) } : null;
+    }
+    // 鍵盤: 「ON / OFF」に乗せていれば、その時間の平均 (色はノーツの色)
+    const k = chartKeyFocusRef.current;
+    if (k !== null && graphLaneRef.current !== "SCR") {
+      const v = k === "hold" ? info.avgHoldMs : info.avgGapMs;
+      return v !== null ? { ms: v, color: laneAccentColor(graphLaneRef.current, 0, sideRef.current) } : null;
     }
     return null;
   };
@@ -1371,12 +1390,12 @@ export default function App() {
   useEffect(() => {
     if (axisCtxRef.current) {
       const ci = computeConstantInfo(appMode, bpm, constantSettings.noteDiv, constantSettings.thresholdRatio, resolveSustainLimitMs(sustainSettings, bpm), null, freeTargetDiv);
-      const linRange = computeLinRange(ci, chartMaxMs);
+      const linRange = computeLinRange(ci, chartMaxMs, chartFocus);
       drawYAxisLabels(axisCtxRef.current, CHART_H, bpm, chartScale, linRange, ci, null);
       // 平均の線を出している最中なら、描画ループが次のフレームで数字を描き直す
       axisAvgKeyRef.current = "";
     }
-  }, [chartScale, chartMaxMs, bpm, appMode, constantSettings, sustainSettings, freeTargetDiv]);
+  }, [chartScale, chartMaxMs, chartFocus, bpm, appMode, constantSettings, sustainSettings, freeTargetDiv]);
 
   // Constant の設定変更: state / 描画用 ref / config.json をまとめて更新
   const handleConstantSettingsChange = useCallback((s: ConstantSettings) => {
@@ -1812,7 +1831,7 @@ export default function App() {
       axisCtxRef.current = axisCanvasRef.current.getContext("2d");
       if (axisCtxRef.current) {
         const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current, resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current), goalCountRef.current, freeTargetDivRef.current);
-        const linRange = computeLinRange(ci, chartMaxMsRef.current);
+        const linRange = computeLinRange(ci, chartMaxMsRef.current, chartFocusRef.current);
         drawYAxisLabels(axisCtxRef.current, CHART_H, bpmRef.current, chartScaleRef.current, linRange, ci, null);
         axisAvgKeyRef.current = "";
       }
@@ -1840,7 +1859,7 @@ export default function App() {
               ? { startIdx: challengeBarStartIdx.current, endIdx: challengeBarEndIdx.current }
               : null;
             const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current, resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current), goalCountRef.current, freeTargetDivRef.current);
-            const linRange = computeLinRange(ci, chartMaxMsRef.current);
+            const linRange = computeLinRange(ci, chartMaxMsRef.current, chartFocusRef.current);
             drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cbr, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW, sideRef.current, chartEmphasisDirRef.current, currentAvgLine(), chartHoverIdxRef.current, chartKeyFocusRef.current);
           }
         }
@@ -2019,7 +2038,7 @@ export default function App() {
           }
         }
         const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current, resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current), goalCountRef.current, freeTargetDivRef.current);
-        const linRange = computeLinRange(ci, chartMaxMsRef.current);
+        const linRange = computeLinRange(ci, chartMaxMsRef.current, chartFocusRef.current);
         const avgLine = currentAvgLine();
         const hoverY = drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cBarRange, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW, sideRef.current, chartEmphasisDirRef.current, avgLine, chartHoverIdxRef.current, chartKeyFocusRef.current);
         placeChartTooltip(hoverY);
@@ -2181,6 +2200,9 @@ export default function App() {
       onChange={(m) => {
         setAppMode(m);
         updateConfig("modes", { current: m });
+        // Constant / Sustain に入ったときは、縦軸を必ずフォーカスから始める
+        setChartFocus(true);
+        chartFocusRef.current = true;
       }}
     />
   );
@@ -2751,15 +2773,24 @@ export default function App() {
               )}
             </div>
             <div className="flex items-center gap-2">
-              {/* 縦軸の上限。間隔(ms) 表示のときだけ意味がある (Constant / Sustain は縦軸を自動で決める) */}
-              {chartScale === "linear" && appMode !== "constant" && appMode !== "sustain" && (
+              {/* 縦軸の上限。間隔(ms) 表示のときだけ意味がある。
+                  Constant / Sustain では「フォーカス」(目標や上限の線のまわりに拡大) も選べる。
+                  ms の上限は全モード共通。フォーカスは保存せず、モードを切り替えると戻る */}
+              {chartScale === "linear" && (
                 <Select
-                  value={String(chartMaxMs)}
+                  value={(appMode === "constant" || appMode === "sustain") && chartFocus ? "focus" : String(chartMaxMs)}
                   onValueChange={(v) => {
+                    if (v === "focus") {
+                      setChartFocus(true);
+                      chartFocusRef.current = true;
+                      return;
+                    }
                     const ms = CHART_MAX_MS_OPTIONS.find(o => o === Number(v));
                     if (ms === undefined) return;
                     setChartMaxMs(ms);
                     chartMaxMsRef.current = ms;
+                    setChartFocus(false);
+                    chartFocusRef.current = false;
                     updateConfig("display", { chartMaxMs: ms });
                   }}
                 >
@@ -2767,6 +2798,9 @@ export default function App() {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
+                    {(appMode === "constant" || appMode === "sustain") && (
+                      <SelectItem value="focus" className="text-xs">{t("axisFocus")}</SelectItem>
+                    )}
                     {CHART_MAX_MS_OPTIONS.map(ms => (
                       <SelectItem key={ms} value={String(ms)} className="text-xs">{t("axisMax", { ms })}</SelectItem>
                     ))}
@@ -2830,12 +2864,13 @@ export default function App() {
             {/* 押し / 引きの平均。色見本がグラフの凡例を兼ねる。押しを先に並べる
                 (1P は ↶ = -1 が押し、2P は ↷ = +1 が押し)。鍵盤には押し引きが無いので Scratch のときだけ出す。
                 欄の高さはグラフの高さで決まるので、出し入れしてもカードの高さは変わらない */}
-            {/* 鍵盤: 間隔の内訳 (押している時間 / 離している時間) の平均。色見本はグラフの線に対応する
-                (濃い = 実線 = 押している時間 / 薄い = 点線 = 離している時間)。
+            {/* 鍵盤: 間隔の内訳 (押している時間 / 離している時間) の平均。
+                アイコンは鍵盤の状態 (光っている低い鍵盤 = 押している / 消えている高い鍵盤 = 離している) で、
+                塗り = グラフの実線、点線の枠 = グラフの点線に対応する。
                 マウスを乗せると、グラフのその線を濃くする */}
             {graphLane !== "SCR" && (
             <div className="flex flex-col gap-1.5 border-t border-border pt-1.5">
-              {([["keyHoldAvg", inputInfo.avgHoldMs, 1, "hold"], ["keyGapAvg", inputInfo.avgGapMs, 0.6, "gap"]] as const).map(([key, v, alpha, which]) => (
+              {([["keyHoldAvg", inputInfo.avgHoldMs, "hold"], ["keyGapAvg", inputInfo.avgGapMs, "gap"]] as const).map(([key, v, which]) => (
                 <div
                   key={key}
                   className="group flex items-center justify-between cursor-default -mx-2 px-2 -my-0.5 py-0.5 rounded hover:bg-white/10"
@@ -2843,7 +2878,7 @@ export default function App() {
                   onMouseLeave={() => { chartKeyFocusRef.current = null; }}
                 >
                   <span className="flex items-center gap-1 text-xs text-muted-foreground group-hover:text-white">
-                    <span className="w-2.5 h-1 shrink-0" style={{ background: laneAccentColor(graphLane, 0, side), opacity: alpha }} />
+                    <KeyStateIcon state={which} color={laneAccentColor(graphLane, 0, side)} />
                     {t(key)}
                   </span>
                   <span className={`text-xs tabular-nums font-mono ${inputActive ? "text-white" : "text-zinc-400"}`}>
@@ -2866,6 +2901,8 @@ export default function App() {
                   >
                     <span className="flex items-center gap-1 text-xs text-muted-foreground group-hover:text-white">
                       <span className="w-2.5 h-1 shrink-0" style={{ background: laneAccentColor("SCR", dir, side) }} />
+                      {/* 回転の向き (ツールチップの矢印と同じ)。押し / 引きがどちら回りかを示す */}
+                      <span className="shrink-0" style={{ color: laneAccentColor("SCR", dir, side) }}>{dir > 0 ? "↷" : "↶"}</span>
                       {t(i === 0 ? "scrPushAvg" : "scrPullAvg")}
                     </span>
                     <span className={`text-xs tabular-nums font-mono ${inputActive ? "text-white" : "text-zinc-400"}`}>

@@ -81,14 +81,17 @@ const ja = {
   infoAvg: "平均間隔",
   scrPushAvg: "押し 平均",
   scrPullAvg: "引き 平均",
-  // 鍵盤の間隔の内訳。押下 = 押し始めから離すまで / 離し = 離してから次の押し始めまで
-  keyHoldAvg: "押下 平均",
-  keyGapAvg: "離し 平均",
+  // 鍵盤の間隔の内訳。ON = 押し始めから離すまで (押し続けている時間) /
+  // OFF = 離してから次の押し始めまで。「押し / 離し」だと動作の瞬間に読めるので、状態で書く
+  keyHoldAvg: "ON 平均",
+  keyGapAvg: "OFF 平均",
   scaleMs: "間隔(ms)",
   scaleNote: "刻み(n分)",
   chartStart: "開始",
   axisMax: "上限 {ms}ms",
   axisMaxLabel: "縦軸の上限",
+  // 縦軸を目標や上限の線のまわりに拡大する選択肢 (Constant / Sustain)
+  axisFocus: "フォーカス",
   overflowScroll: "スクロール",
   overflowFit: "全体表示",
 
@@ -177,13 +180,14 @@ const en: Record<TextKey, string> = {
   infoAvg: "Average",
   scrPushAvg: "Push avg",
   scrPullAvg: "Pull avg",
-  keyHoldAvg: "Hold avg",
-  keyGapAvg: "Gap avg",
+  keyHoldAvg: "ON avg",
+  keyGapAvg: "OFF avg",
   scaleMs: "Interval (ms)",
   scaleNote: "Note value (1/n)",
   chartStart: "Start",
   axisMax: "Max {ms}ms",
   axisMaxLabel: "Vertical axis maximum",
+  axisFocus: "Focus",
   overflowScroll: "Scroll",
   overflowFit: "Fit all",
 
