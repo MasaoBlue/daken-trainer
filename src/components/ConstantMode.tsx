@@ -31,6 +31,8 @@ interface ConstantModeProps {
   switchGraphLane: (laneId: string) => void;
   setScrResetMs: (ms: number | null) => void;
   onComplete: (result: ConstantResult) => void;
+  // 間隔が許容範囲を外れて FAILED になった瞬間に呼ぶ (グラフのその点に印を付ける)
+  onDeviation: () => void;
   settings: ConstantSettings;
   onSettingsChange: (settings: ConstantSettings) => void;
   bpm: number;
@@ -74,6 +76,7 @@ export default function ConstantMode({
   switchGraphLane,
   setScrResetMs,
   onComplete,
+  onDeviation,
   settings,
   onSettingsChange,
   bpm,
@@ -155,6 +158,7 @@ export default function ConstantMode({
     const target = targetMs();
     const dev = intervalMs - target;
     if (Math.abs(dev) / target > settingsRef.current.thresholdRatio) {
+      onDeviation();
       finish("deviation", dev);
       return;
     }
@@ -164,7 +168,7 @@ export default function ConstantMode({
     const goal = settingsRef.current.targetCount;
     if (goal !== null && count >= goal) finish("clear", null);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [finish, update]);
+  }, [finish, update, onDeviation]);
   useEffect(() => {
     onGraphLaneInterval(onInterval);
     return () => offGraphLaneInterval(onInterval);

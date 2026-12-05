@@ -34,6 +34,8 @@ interface SustainModeProps {
   // 検出されたレーンに graphLane を切り替える
   switchGraphLane: (laneId: string) => void;
   setScrResetMs: (ms: number | null) => void;
+  // 間隔が上限を超えて FAILED になった瞬間に呼ぶ (グラフのその点に印を付ける)
+  onDeviation: () => void;
   settings: SustainSettings;
   onSettingsChange: (settings: SustainSettings) => void;
   bpm: number;
@@ -72,6 +74,7 @@ export default function SustainMode({
   offGraphLaneReset,
   switchGraphLane,
   setScrResetMs,
+  onDeviation,
   settings,
   onSettingsChange,
   bpm,
@@ -133,6 +136,7 @@ export default function SustainMode({
     if (limit === null) return;
     // 遅れたときだけ失敗 (速いぶんには構わない)
     if (intervalMs > limit) {
+      onDeviation();
       finish("over", intervalMs, intervalMs - limit);
       return;
     }
@@ -141,7 +145,7 @@ export default function SustainMode({
     const goal = settingsRef.current.targetCount;
     if (goal !== null && count >= goal) finish("clear", null, null);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [finish, update]);
+  }, [finish, update, onDeviation]);
   useEffect(() => {
     onGraphLaneInterval(onInterval);
     return () => offGraphLaneInterval(onInterval);

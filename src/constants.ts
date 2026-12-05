@@ -112,7 +112,7 @@ export const CHART_H = 160;
 export const CHART_PAD_L = 42;
 export const GREEN_NUM_DEFAULT = 1000;
 // 棒グラフ (間隔(ms) 表示) の縦軸上限の選択肢
-export const CHART_MAX_MS_OPTIONS = [500, 400, 300, 200, 150] as const;
+export const CHART_MAX_MS_OPTIONS = [150, 200, 300, 400, 500] as const;
 // 既定は「自動」(入力に合わせて決める)
 export const CHART_MAX_MS_DEFAULT: number | "auto" = "auto";
 

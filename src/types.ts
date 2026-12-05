@@ -162,6 +162,8 @@ export interface AppConfig {
     // 棒グラフ (linear 表示) の縦軸上限 ms。500 / 400 / 300 / 200 / 150。
     // "auto" (標準) = 入力に合わせて 200〜500 の間で決める
     chartMaxMs?: number | "auto";
+    // グラフの線。trend = 移動平均 (標準) / raw = 1 回ごとの点をつなぐ
+    chartLine?: "raw" | "trend";
     // バーが表示幅を超えたとき。scroll = 最新を追ってスクロール (標準) / fit = 細くして全部表示
     chartOverflow?: "scroll" | "fit";
     // 表示言語。未設定なら起動時にロケールから決める

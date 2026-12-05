@@ -96,6 +96,9 @@ const ja = {
   auto: "自動",
   // 縦軸を目標や上限の線のまわりに拡大する選択肢 (Constant / Sustain)
   axisFocus: "フォーカス",
+  // グラフの線の種類 (1 回ごとの点をつなぐ / 直近 5 回の移動平均)
+  lineRaw: "点をつなぐ",
+  lineTrend: "移動平均",
   overflowScroll: "スクロール",
   overflowFit: "全体表示",
 
@@ -197,6 +200,8 @@ const en: Record<TextKey, string> = {
   axisMaxLabel: "Vertical axis maximum",
   auto: "Auto",
   axisFocus: "Focus",
+  lineRaw: "Connect",
+  lineTrend: "Moving avg",
   overflowScroll: "Scroll",
   overflowFit: "Fit all",
 

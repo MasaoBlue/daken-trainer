@@ -524,21 +524,23 @@ function drawYAxisLabels(
     };
     ctx.font = "bold 11px monospace";
     ctx.textAlign = "right";
-    const drawLabel = (ms: number, color: string, useDecimal: boolean) => {
+    // labelY: 数字を線の高さからずらして置くとき (ほかの数字と重なるとき)。目盛りの短い線は線の高さのまま
+    const drawLabel = (ms: number, color: string, useDecimal: boolean, labelY?: number) => {
       const y = msToY(ms);
       if (y < PAD_T || y > PAD_T + plotH) return;
+      const ty = labelY ?? y;
       const text = useDecimal ? ms.toFixed(1) : `${Math.round(ms)}`;
       ctx.strokeStyle = "#000";
       ctx.lineWidth = 4;
       ctx.lineJoin = "round";
-      ctx.strokeText(text, plotX - 6, y + 4);
+      ctx.strokeText(text, plotX - 6, ty + 4);
       ctx.fillStyle = color;
-      ctx.fillText(text, plotX - 6, y + 4);
+      ctx.fillText(text, plotX - 6, ty + 4);
       drawYTick(y, color);
     };
     if (constantInfo && !constantInfo.limitOnly && !constantInfo.targetOnly && linMinMs > 0) {
       // Constant モード (フォーカス表示): 下限 (青) / 上限 (赤) と目標 (黄) のみ、小数表示。
-      // 0ms からの表示のときは 3 つの数字が重なるので、下の通常の目盛り + 目標の数字だけにする
+      // 0ms からの表示のときは 3 本の線が近いので、下で数字の位置をずらして出す
       drawLabel(constantInfo.lowerMs, ZONE_FAST_COLOR, true);
       drawLabel(constantInfo.upperMs, ZONE_SLOW_COLOR, true);
       drawLabel(constantInfo.targetMs, "#ff3", true);
@@ -552,11 +554,38 @@ function drawYAxisLabels(
       const guideInRange = constantInfo !== null
         && constantInfo.targetMs >= linMinMs && constantInfo.targetMs <= linMaxMs;
       const limitY = constantInfo && guideInRange ? msToY(constantInfo.targetMs) : null;
+      // Constant (0ms からの表示): 下限 (青) / 目標 (黄) / 上限 (赤) の 3 つの数字を出す。
+      // 線どうしが近くて数字が重なるので、目標の数字は線の高さに置き、下限は上へ、上限は下へ、
+      // 重ならないところまでずらす (目盛りの短い線は、それぞれの線の高さのまま)
+      const LABEL_GAP = 12;
+      const zoneLabels: { ms: number; color: string; y: number }[] = [];
+      if (constantInfo && !constantInfo.limitOnly && !constantInfo.targetOnly) {
+        const inRange = (ms: number) => ms >= linMinMs && ms <= linMaxMs;
+        const items = [
+          { ms: constantInfo.lowerMs, color: ZONE_FAST_COLOR },
+          { ms: constantInfo.targetMs, color: "#ff3" },
+          { ms: constantInfo.upperMs, color: ZONE_SLOW_COLOR },
+        ].filter(it => inRange(it.ms));
+        for (const it of items) zoneLabels.push({ ...it, y: msToY(it.ms) });
+        // 目標 (範囲内に無ければ先頭) を基準に、上下へ順に離していく
+        const c = Math.max(0, zoneLabels.findIndex(l => l.color === "#ff3"));
+        for (let i = c - 1; i >= 0; i--) zoneLabels[i].y = Math.min(zoneLabels[i].y, zoneLabels[i + 1].y - LABEL_GAP);
+        for (let i = c + 1; i < zoneLabels.length; i++) zoneLabels[i].y = Math.max(zoneLabels[i].y, zoneLabels[i - 1].y + LABEL_GAP);
+        // 上下の端からはみ出すときは、まとめて内側へ寄せる
+        if (zoneLabels.length > 0) {
+          const over = Math.max(0, PAD_T + 6 - zoneLabels[0].y) - Math.max(0, zoneLabels[zoneLabels.length - 1].y - (PAD_T + plotH - 2));
+          for (const l of zoneLabels) l.y += over;
+        }
+      }
       for (let ms = firstTick; ms <= linMaxMs; ms += TICK_STEP_MS) {
         if (ms === 0) continue; // 0 は線だけ出す (ラベルは出さない)
         if (limitY !== null && Math.abs(msToY(ms) - limitY) < 12) continue;
+        if (zoneLabels.some(l => Math.abs(msToY(ms) - l.y) < LABEL_GAP)) continue;
         drawLabel(ms, TICK_COLOR, false);
       }
+      if (zoneLabels.length > 0) {
+        for (const l of zoneLabels) drawLabel(l.ms, l.color, !Number.isInteger(l.ms), l.y);
+      } else
       // Sustain モード: 上限 (赤)。刻み指定で端数が出るときだけ小数表示
       // Free の基準線は白 (目標ではなく物差しなので、色は使わない)
       if (constantInfo && guideInRange) {
@@ -629,6 +658,13 @@ function pickTickStep(rangeMs: number): number {
 type ChartOverflow = "scroll" | "fit";
 const CHART_OVERFLOWS: ReadonlyArray<ChartOverflow> = ["scroll", "fit"];
 
+// グラフの線の種類。点 (1 回ごとの値) はどちらでも同じように出す
+// - trend (標準): 移動平均 (直近 CHART_TREND_WINDOW 回ぶんの平均)。時間とともにどう変わったかを読む
+// - raw: 1 回ごとの点をそのままつなぐ
+type ChartLine = "raw" | "trend";
+const CHART_LINES: ReadonlyArray<ChartLine> = ["raw", "trend"];
+const CHART_TREND_WINDOW = 5;
+
 // 表示幅とバー本数から、canvas 幅と 1 本あたりの幅を決める
 // goalCount: 目標回数 (無ければ null)。全体表示では、目標の目印が最初から見えるよう、
 // 目標の回数ぶんの幅を先に確保する
@@ -671,6 +707,10 @@ function drawBarChart(
   hoverIdx: number | null,
   // 鍵盤の内訳の線のうち、強調するほう。強調しないときは null
   keyFocus: "hold" | "gap" | null,
+  // 線を移動平均で描くか (false = 1 回ごとの点をつなぐ)
+  trend: boolean,
+  // Constant / Sustain で FAILED になった点の番号 (0 始まり)。無ければ null
+  failIdx: number | null,
 ) {
   ctx.clearRect(0, 0, w, h);
   ctx.fillStyle = "#111";
@@ -841,15 +881,32 @@ function drawBarChart(
   // - 各入力の点: 押し / 引きの色 (鍵盤はレーンの色)
   // 間隔を持たない入力 (ms: 0 = 連続の 1 回目) は点を打たず、縦の細い線で「開始」を示す。
   // 線はそこで切る (Challenge 中に手を止めて入力し直した場合、前後をつながない)
+  // 移動平均 (trend) のとき: 線は、その線に含める入力だけの直近 CHART_TREND_WINDOW 回ぶんの平均を通る
+  // (押しの線なら押しの入力だけで数える)。線が切れるところ (開始の印など) で数え直し、
+  // 回数が足りない間はそこまでの回数で平均する
   const pointX = (i: number) => plotX + i * barW + barW / 2;
+  const makeAvg = () => {
+    const recent: number[] = [];
+    let sum = 0;
+    return {
+      reset: () => { recent.length = 0; sum = 0; },
+      next: (v: number) => {
+        if (!trend) return v;
+        recent.push(v); sum += v;
+        if (recent.length > CHART_TREND_WINDOW) sum -= recent.shift()!;
+        return sum / recent.length;
+      },
+    };
+  };
   const strokeRuns = (include: (e: IntervalEntry) => boolean) => {
     ctx.beginPath();
     let penDown = false;
+    const avg = makeAvg();
     for (let i = 0; i < count; i++) {
       const e = intervals[i];
-      if (e.ms === 0) { penDown = false; continue; }
+      if (e.ms === 0) { penDown = false; avg.reset(); continue; }
       if (!include(e)) continue;
-      const x = pointX(i), y = msToY(e.ms);
+      const x = pointX(i), y = msToY(avg.next(e.ms));
       if (penDown) ctx.lineTo(x, y); else ctx.moveTo(x, y);
       penDown = true;
     }
@@ -880,8 +937,9 @@ function drawBarChart(
     for (const d of [-1, 1]) {
       // 全体の平均の線を出している間 (「平均間隔」の行) は、全体の推移であるグレーの線を
       // 読ませたいので、向きごとの線は薄くする
-      if (focus === null) strokeDir(d, avgLine !== null ? 0.15 : 0.45, 1);
-      else if (!isFocus(d)) strokeDir(d, 0.2, 1);
+      // 移動平均のときは、押し引きの差を読む線なので、点をつなぐときより濃く太くする
+      if (focus === null) strokeDir(d, avgLine !== null ? 0.15 : trend ? 0.9 : 0.45, trend ? 1.5 : 1);
+      else if (!isFocus(d)) strokeDir(d, 0.2, trend ? 1.5 : 1);
     }
   }
   // 鍵盤: 間隔の内訳の線を出すか。Constant のように縦軸を目標のまわりに拡大しているときは、
@@ -890,7 +948,7 @@ function drawBarChart(
   const kFocus = showHold ? keyFocus : null;
   // 主役: 全部をつなぐ線 (強調中は薄くする)
   ctx.strokeStyle = "#707070";
-  ctx.lineWidth = 2;
+  ctx.lineWidth = trend ? 2.5 : 2;
   ctx.globalAlpha = (focus === null && kFocus === null ? 1.0 : 0.3) * hoverDim;
   strokeRuns(() => true);
   ctx.globalAlpha = 1.0;
@@ -903,15 +961,16 @@ function drawBarChart(
     const strokeKey = (which: "hold" | "gap") => {
       const focused = kFocus === which;
       ctx.strokeStyle = laneAccentColor(graphLaneId, 0, side);
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = trend ? 1.8 : 1.5;
       ctx.globalAlpha = (kFocus === null ? (which === "hold" ? 1.0 : 0.9) : focused ? 1.0 : 0.2) * hoverDim;
-      ctx.setLineDash(which === "gap" ? [3, 3] : []);
+      ctx.setLineDash(which === "gap" ? (trend ? [4, 3] : [3, 3]) : []);
       ctx.beginPath();
       let penDown = false;
+      const avg = makeAvg();
       for (let i = 0; i < count; i++) {
         const e = intervals[i];
-        if (e.ms === 0 || e.holdMs === undefined) { penDown = false; continue; }
-        const x = pointX(i), y = msToY(which === "hold" ? e.holdMs : e.ms - e.holdMs);
+        if (e.ms === 0 || e.holdMs === undefined) { penDown = false; avg.reset(); continue; }
+        const x = pointX(i), y = msToY(avg.next(which === "hold" ? e.holdMs : e.ms - e.holdMs));
         if (penDown) ctx.lineTo(x, y); else ctx.moveTo(x, y);
         penDown = true;
       }
@@ -924,7 +983,7 @@ function drawBarChart(
     else { strokeKey("hold"); strokeKey("gap"); }
   }
   // 強調中の向きの線は、グレーの線より手前に濃く描く
-  if (focus !== null) strokeDir(focus, 1.0, 1.5);
+  if (focus !== null) strokeDir(focus, 1.0, trend ? 2 : 1.5);
   // 各入力の点。全体表示で 1 回ぶんの幅が狭いときは小さくする。
   // 強調中は、強調しない向きの点を先に薄く描き、強調する向きの点を最後に描く
   const pointR = barW >= 6 ? 2 : 1.2;
@@ -942,6 +1001,23 @@ function drawBarChart(
     }
   }
   ctx.globalAlpha = 1.0;
+  // Constant / Sustain で FAILED になった点: 縦の線と、点を囲む輪で示す。FAILED のあとも入力を続けると
+  // 点が増えていくので、どこで外れたかが後からでも分かるようにする。
+  // 色は判定と同じ (速すぎ = FAST の青 / 遅すぎ = SLOW の赤)。Sustain は遅すぎだけなので常に赤
+  if (failIdx !== null && failIdx < count && intervals[failIdx].ms !== 0) {
+    const e = intervals[failIdx];
+    const fx = pointX(failIdx), fy = msToY(e.ms);
+    const color = constantInfo !== null && !constantInfo.limitOnly && e.ms < constantInfo.targetMs ? ZONE_FAST_COLOR : ZONE_SLOW_COLOR;
+    ctx.fillStyle = color;
+    ctx.globalAlpha = 0.7 * hoverDim;
+    ctx.fillRect(Math.round(fx - 0.5), PAD_T, 1, plotH);
+    ctx.globalAlpha = 1.0;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(fx, fy, pointR + 3, 0, Math.PI * 2);
+    ctx.stroke();
+  }
   // マウスを乗せている点は、薄くした他の点の上に元の濃さで描き直す。
   // どの回かが下の軸まで追えるよう、点と同じ色の薄い縦線を先に引く
   if (hovered !== null) {
@@ -1157,6 +1233,9 @@ export default function App() {
   const [chartOverflow, setChartOverflow] = useState<ChartOverflow>("scroll");
   const chartOverflowRef = useRef<ChartOverflow>("scroll");
   const chartBarWRef = useRef<number>(CHART_BAR_W);
+  // グラフの線の種類 (点をつなぐ / 移動平均)。描画ループから読むので ref にも持つ
+  const [chartLine, setChartLine] = useState<ChartLine>("trend");
+  const chartLineRef = useRef<ChartLine>("trend");
   // 縦軸の上限 (間隔(ms) 表示のとき。Constant は目標間隔まわりを自動拡大するので対象外)
   // "auto" = 入力に合わせて決める (effectiveChartMax を参照)
   const [chartMaxMs, setChartMaxMs] = useState<number | "auto">(CHART_MAX_MS_DEFAULT);
@@ -1331,6 +1410,19 @@ export default function App() {
     }
     return null;
   };
+  // Constant / Sustain で FAILED になった入力 (グラフの履歴の要素そのもの)。グラフが新しい連続に
+  // 切り替わると履歴から消えるので、印も自然に消える
+  const chartFailEntryRef = useRef<IntervalEntry | null>(null);
+  // 間隔の通知は履歴に足した直後に来るので、その時点の最後の要素が FAILED になった入力
+  const markChartFail = useCallback(() => {
+    chartFailEntryRef.current = intervalHistoryRef.current.at(-1) ?? null;
+  }, []);
+  const currentFailIdx = (): number | null => {
+    const e = chartFailEntryRef.current;
+    if (e === null) return null;
+    const i = intervalHistoryRef.current.indexOf(e);
+    return i >= 0 ? i : null;
+  };
   // 縦軸の数字を最後に描いたときの平均の線 (変わったときだけ描き直す)
   const axisAvgKeyRef = useRef("");
   const goalCountRef = useRef<number | null>(null);
@@ -1417,6 +1509,11 @@ export default function App() {
         setClapOn(config.scratch.clapOn);
         setPhoenixWan(config.input.phoenixWan);
         invoke("set_phoenix_wan_mode", { enabled: config.input.phoenixWan }).catch(console.error);
+        // 既存の設定ファイルには無い項目。未設定なら移動平均
+        if (config.display.chartLine === "raw" || config.display.chartLine === "trend") {
+          chartLineRef.current = config.display.chartLine;
+          setChartLine(config.display.chartLine);
+        }
         if (config.display.chartOverflow === "scroll" || config.display.chartOverflow === "fit") {
           chartOverflowRef.current = config.display.chartOverflow;
           setChartOverflow(config.display.chartOverflow);
@@ -2030,7 +2127,7 @@ export default function App() {
               : null;
             const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current, resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current), goalCountRef.current, freeTargetDivRef.current);
             const linRange = computeLinRange(ci, effectiveChartMax(), chartFocusRef.current);
-            drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cbr, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW, sideRef.current, chartEmphasisDirRef.current, currentAvgLine(), chartHoverIdxRef.current, chartKeyFocusRef.current);
+            drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cbr, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW, sideRef.current, chartEmphasisDirRef.current, currentAvgLine(), chartHoverIdxRef.current, chartKeyFocusRef.current, chartLineRef.current === "trend", currentFailIdx());
           }
         }
       });
@@ -2206,7 +2303,7 @@ export default function App() {
         const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current, resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current), goalCountRef.current, freeTargetDivRef.current);
         const linRange = computeLinRange(ci, effectiveChartMax(), chartFocusRef.current);
         const avgLine = currentAvgLine();
-        const hoverY = drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cBarRange, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW, sideRef.current, chartEmphasisDirRef.current, avgLine, chartHoverIdxRef.current, chartKeyFocusRef.current);
+        const hoverY = drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cBarRange, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW, sideRef.current, chartEmphasisDirRef.current, avgLine, chartHoverIdxRef.current, chartKeyFocusRef.current, chartLineRef.current === "trend", currentFailIdx());
         placeChartTooltip(hoverY);
         // 縦軸の数字は別の canvas なので、平均の線の出し入れ・値の変化があったときと、
         // 縦軸の範囲が変わったとき (上限「自動」) だけ描き直す
@@ -2416,6 +2513,8 @@ export default function App() {
         // Constant / Sustain に入ったときは、縦軸を必ずフォーカスから始める
         setChartFocus(true);
         chartFocusRef.current = true;
+        // 前のモードの FAILED の印は持ち越さない
+        chartFailEntryRef.current = null;
         // Free に戻ったとき、レーンを固定していればそのレーンに戻す
         if (m === "free" && graphLanePinRef.current !== null) switchGraphLane(graphLanePinRef.current);
       }}
@@ -2696,6 +2795,7 @@ export default function App() {
             switchGraphLane={switchGraphLane}
             setScrResetMs={setScrResetMs}
             onComplete={handleConstantComplete}
+            onDeviation={markChartFail}
             settings={constantSettings}
             onSettingsChange={handleConstantSettingsChange}
             bpm={bpm}
@@ -2715,6 +2815,7 @@ export default function App() {
             offGraphLaneReset={offGraphLaneReset}
             switchGraphLane={switchGraphLane}
             setScrResetMs={setScrResetMs}
+            onDeviation={markChartFail}
             settings={sustainSettings}
             onSettingsChange={handleSustainSettingsChange}
             bpm={bpm}
@@ -3042,6 +3143,18 @@ export default function App() {
                   </SelectContent>
                 </Select>
               )}
+              {/* 線の種類: 1 回ごとの点をつなぐ / 移動平均。点はどちらでも出る */}
+              <Segmented<ChartLine>
+                options={CHART_LINES}
+                value={chartLine}
+                label={(l) => t(l === "raw" ? "lineRaw" : "lineTrend")}
+                onChange={(l) => {
+                  setChartLine(l);
+                  chartLineRef.current = l;
+                  updateConfig("display", { chartLine: l });
+                }}
+                buttonClassName="flex-none px-2 whitespace-nowrap"
+              />
               {/* バーが端まで来たあとの見せ方: 最新を追ってスクロール / 細くして全部表示 */}
               <Segmented<ChartOverflow>
                 options={CHART_OVERFLOWS}
