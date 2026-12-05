@@ -29,7 +29,7 @@ import {
   CANVAS_H, HEADER_H, AXIS_TIMEOUT, SCR_INPUT_DEDUP_MS, SCR_RESET_MS,
   CHART_BAR_W, CHART_W, CHART_H, CHART_PAD_L, GREEN_NUM_DEFAULT,
   LANE_DEFS, KEY_DEFS, laneAccentColor, lanesForSide,
-  FREE_TARGET_DIVS, SUSTAIN_DEFAULTS, normalizeSustainSettings, resolveSustainLimitMs, resolveConstantRatio, roundMs, fmtMs,
+  ALL_LANES, chordWindowMs, FREE_TARGET_DIVS, SUSTAIN_DEFAULTS, normalizeSustainSettings, resolveSustainLimitMs, resolveConstantRatio, roundMs, fmtMs,
   CONSTANT_DEFAULTS, normalizeConstantSettings, CHALLENGE_DURATIONS, CHALLENGE_DURATION_DEFAULT,
   CHART_MAX_MS_OPTIONS, CHART_MAX_MS_DEFAULT,
 } from "./constants";
@@ -936,7 +936,7 @@ function drawBarChart(
   // 開始の目印
   for (let i = 0; i < count; i++) {
     if (intervals[i].ms !== 0) continue;
-    ctx.fillStyle = laneAccentColor(graphLaneId, intervals[i].dir, side);
+    ctx.fillStyle = laneAccentColor(intervals[i].lanes?.[0] ?? graphLaneId, intervals[i].dir, side);
     ctx.globalAlpha = 0.6;
     ctx.fillRect(Math.round(pointX(i)) - 1, PAD_T, 2, plotH);
     ctx.globalAlpha = 1.0;
@@ -964,7 +964,7 @@ function drawBarChart(
   }
   // 鍵盤: 間隔の内訳の線を出すか。Constant のように縦軸を目標のまわりに拡大しているときは、
   // 線が範囲の外に出るので描かない。強調 (keyFocus) は「押下 平均 / 離し 平均」の行に乗せている間
-  const showHold = graphLaneId !== "SCR" && !(scaleMode === "linear" && linMinMs > 0);
+  const showHold = graphLaneId !== "SCR" && graphLaneId !== ALL_LANES && !(scaleMode === "linear" && linMinMs > 0);
   const kFocus = showHold ? keyFocus : null;
   // 主役: 全部をつなぐ線 (強調中は薄くする)
   ctx.strokeStyle = "#707070";
@@ -1012,11 +1012,13 @@ function drawBarChart(
       const { ms, dir } = intervals[i];
       if (ms === 0) continue;
       if (focus !== null && isFocus(dir) !== (pass === 1)) continue;
-      ctx.fillStyle = laneAccentColor(graphLaneId, dir, side);
+      // 全レーンのときは、その入力のレーンの色。同時押しの点は一回り大きくする
+      const entryLanes = intervals[i].lanes;
+      ctx.fillStyle = laneAccentColor(entryLanes?.[0] ?? graphLaneId, dir, side);
       // 鍵盤の内訳の線を強調している間は、間隔の点もグレーの線と同じだけ薄くする
       ctx.globalAlpha = ((focus !== null && pass === 0) || kFocus !== null ? 0.3 : 1.0) * hoverDim;
       ctx.beginPath();
-      ctx.arc(pointX(i), msToY(ms), pointR, 0, Math.PI * 2);
+      ctx.arc(pointX(i), msToY(ms), entryLanes && entryLanes.length > 1 ? pointR + 1.5 : pointR, 0, Math.PI * 2);
       ctx.fill();
     }
   }
@@ -1042,7 +1044,7 @@ function drawBarChart(
   // どの回かが下の軸まで追えるよう、点と同じ色の薄い縦線を先に引く
   if (hovered !== null) {
     const e = intervals[hovered];
-    ctx.fillStyle = laneAccentColor(graphLaneId, e.dir, side);
+    ctx.fillStyle = laneAccentColor(e.lanes?.[0] ?? graphLaneId, e.dir, side);
     ctx.globalAlpha = 0.35;
     ctx.fillRect(Math.round(pointX(hovered) - 0.5), PAD_T, 1, plotH);
     ctx.globalAlpha = 1.0;
@@ -1318,6 +1320,9 @@ export default function App() {
   const graphLaneDirStatsRef = useRef({ negSum: 0, negN: 0, posSum: 0, posN: 0 });
   // 鍵盤の「押している時間 / 離している時間」の集計 (離した時刻を拾えた入力だけ)
   const graphLaneHoldStatsRef = useRef({ holdSum: 0, gapSum: 0, n: 0 });
+  // 全レーンのとき: 今の 1 回 (同時押しのかたまり) の最初の時刻・含まれるレーン・ずれと、ずれの集計
+  const graphLaneGroupRef = useRef<{ start: number; lanes: string[]; skew: number }>({ start: -Infinity, lanes: [], skew: 0 });
+  const graphLaneSkewRef = useRef({ sum: 0, n: 0, max: 0 });
   // グラフのレーンの鍵盤を最後に離したときの、押していた時間 (ms)。次の押し始めで使って null に戻す
   const graphLaneLastHoldRef = useRef<number | null>(null);
   // 1枚目の方向 (SCR でのみ意味がある。KEY は 0)
@@ -1902,7 +1907,34 @@ export default function App() {
       // モード用 callback を更新)。laneId が現 graphLane と一致した入力でのみ
       // 状態更新を行う。
       const handleGraphLaneInput = (laneId: string, dir: number) => {
-        if (laneId !== graphLaneRef.current) return;
+        const all = graphLaneRef.current === ALL_LANES;
+        if (!all && laneId !== graphLaneRef.current) return;
+
+        // 全レーン: 直前の入力とほぼ同時に来た別のレーンの入力は、同じ 1 回 (同時押し) にまとめる。
+        // 間隔は最初の入力の時刻で数え、最後の入力までのずれを別に記録する
+        if (all && graphLaneCountRef.current > 0) {
+          const g = graphLaneGroupRef.current;
+          const ints = graphLaneIntervalsRef.current;
+          const avg = ints.length > 0 ? ints.reduce((s, v) => s + v, 0) / ints.length : null;
+          if (nowJs - g.start <= chordWindowMs(avg) && !g.lanes.includes(laneId)) {
+            const sk = graphLaneSkewRef.current;
+            const skew = roundMs(nowJs - g.start);
+            if (g.lanes.length === 1) sk.n += 1; else sk.sum -= g.skew;
+            sk.sum += skew;
+            sk.max = Math.max(sk.max, skew);
+            g.lanes.push(laneId);
+            g.skew = skew;
+            graphLaneLastEventTimeRef.current = nowJs;
+            const hist = intervalHistoryRef.current;
+            const lastEntry = hist[hist.length - 1];
+            if (lastEntry) intervalHistoryRef.current = [...hist.slice(0, -1), { ...lastEntry, lanes: [...g.lanes], skewMs: skew }];
+            setInputInfo(prev => ({ ...prev, avgSkewMs: roundMs(sk.sum / sk.n), maxSkewMs: sk.max }));
+            return;
+          }
+        }
+        if (all) graphLaneGroupRef.current = { start: nowJs, lanes: [laneId], skew: 0 };
+        // 全レーンのときは、どのレーンの入力かを点に持たせる (点の色とツールチップに使う)
+        const extra = all ? { lanes: [laneId] } : {};
 
         // graphLane の "last event time" は session reset 判定に使うので毎回更新
         const prevInputTime = graphLanePrevTimeRef.current;
@@ -1917,12 +1949,13 @@ export default function App() {
           graphLaneIntervalsRef.current = [];
           graphLaneDirStatsRef.current = { negSum: 0, negN: 0, posSum: 0, posN: 0 };
           graphLaneHoldStatsRef.current = { holdSum: 0, gapSum: 0, n: 0 };
+          graphLaneSkewRef.current = { sum: 0, n: 0, max: 0 };
           if (challengeStateRef.current !== "running") {
-            intervalHistoryRef.current = [{ ms: 0, dir, t: nowJs }];
+            intervalHistoryRef.current = [{ ms: 0, dir, t: nowJs, ...extra }];
             challengeBarStartIdx.current = 0;
             challengeBarEndIdx.current = 0;
           } else {
-            intervalHistoryRef.current = [...intervalHistoryRef.current, { ms: 0, dir, t: nowJs }];
+            intervalHistoryRef.current = [...intervalHistoryRef.current, { ms: 0, dir, t: nowJs, ...extra }];
           }
         }
         graphLaneCountRef.current += 1;
@@ -1950,7 +1983,7 @@ export default function App() {
             ? Math.min(intervalMs, roundMs(prevHoldMs)) : undefined;
           intervalHistoryRef.current = [
             ...intervalHistoryRef.current,
-            holdMs !== undefined ? { ms: intervalMs, dir, holdMs, t: nowJs } : { ms: intervalMs, dir, t: nowJs },
+            holdMs !== undefined ? { ms: intervalMs, dir, holdMs, t: nowJs } : { ms: intervalMs, dir, t: nowJs, ...extra },
           ];
           if (holdMs !== undefined) {
             const hs = graphLaneHoldStatsRef.current;
@@ -2011,6 +2044,8 @@ export default function App() {
           avgPosMs: dirStats.posN > 0 ? roundMs(dirStats.posSum / dirStats.posN) : null,
           avgHoldMs: holdStats.n > 0 ? roundMs(holdStats.holdSum / holdStats.n) : null,
           avgGapMs: holdStats.n > 0 ? roundMs(holdStats.gapSum / holdStats.n) : null,
+          avgSkewMs: graphLaneSkewRef.current.n > 0 ? roundMs(graphLaneSkewRef.current.sum / graphLaneSkewRef.current.n) : null,
+          maxSkewMs: graphLaneSkewRef.current.n > 0 ? graphLaneSkewRef.current.max : null,
         });
         setInputActive(true);
       };
@@ -2408,8 +2443,9 @@ export default function App() {
           greenNumRef.current * 1000 / 600, cRange, activeLane, gridSubRef.current,
           (() => {
             const hi = chartHoverIdxRef.current;
-            const mt = hi !== null ? intervalHistoryRef.current[hi]?.t : undefined;
-            return mt !== undefined ? { laneId: graphLaneRef.current, t: mt } : null;
+            const me = hi !== null ? intervalHistoryRef.current[hi] : undefined;
+            const mt = me?.t;
+            return mt !== undefined ? { laneId: me?.lanes?.[0] ?? graphLaneRef.current, t: mt } : null;
           })());
         if (patternOn) {
           ctxRef.current.restore();
@@ -2639,7 +2675,7 @@ export default function App() {
   };
 
   const width = LANE_DEFS.reduce((s, d) => s + d.w, 0);
-  const laneLabel = (id: string) => LANE_DEFS.find(l => l.id === id)?.label ?? id;
+  const laneLabel = (id: string) => id === ALL_LANES ? t("allLanes") : LANE_DEFS.find(l => l.id === id)?.label ?? id;
 
   // モード選択。各モードのカードの一番上に差し込む
   const modeSelect = (
@@ -3289,6 +3325,7 @@ export default function App() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="auto" className="text-xs">{t("auto")}</SelectItem>
+                    <SelectItem value={ALL_LANES} className="text-xs">{t("allLanes")}</SelectItem>
                     <SelectItem value="SCR" className="text-xs">Scratch</SelectItem>
                     {LANE_DEFS.filter(l => l.id.startsWith("KEY")).map(l => (
                       <SelectItem key={l.id} value={l.id} className="text-xs">{l.label}</SelectItem>
@@ -3406,7 +3443,20 @@ export default function App() {
                 アイコンは鍵盤の状態 (光っている低い鍵盤 = 押している / 消えている高い鍵盤 = 離している) で、
                 塗り = グラフの実線、点線の枠 = グラフの点線に対応する。
                 マウスを乗せると、グラフのその線を濃くする */}
-            {graphLane !== "SCR" && (
+            {/* 全レーン: 同時押しのずれ (最初の入力から最後の入力まで) の平均と最大 */}
+            {graphLane === ALL_LANES && (
+            <div className="flex flex-col gap-1.5 border-t border-border pt-1.5">
+              {([["skewAvg", inputInfo.avgSkewMs], ["skewMax", inputInfo.maxSkewMs]] as const).map(([key, v]) => (
+                <div key={key} className="flex items-center justify-between">
+                  <span className="text-xs text-muted-foreground">{t(key)}</span>
+                  <span className={`text-xs tabular-nums font-mono ${inputActive ? "text-white" : "text-zinc-400"}`}>
+                    {v !== null && v !== undefined ? `${fmtMs(v)}ms` : "—"}
+                  </span>
+                </div>
+              ))}
+            </div>
+            )}
+            {graphLane !== "SCR" && graphLane !== ALL_LANES && (
             <div className="flex flex-col gap-1.5 border-t border-border pt-1.5">
               {([["keyHoldAvg", inputInfo.avgHoldMs, "hold"], ["keyGapAvg", inputInfo.avgGapMs, "gap"]] as const).map(([key, v, which]) => (
                 <div
@@ -3504,6 +3554,15 @@ export default function App() {
                   {graphLane === "SCR" && (
                     <span style={{ color: laneAccentColor("SCR", chartTooltip.entry.dir, side) }} className="ml-2">
                       {chartTooltip.entry.dir > 0 ? "↷" : "↶"}
+                    </span>
+                  )}
+                  {/* 全レーン: どのレーンの入力か (同時押しは + でつなぐ) と、同時押しのずれ */}
+                  {chartTooltip.entry.lanes && (
+                    <span className="ml-2 text-zinc-300">
+                      {chartTooltip.entry.lanes.map(laneLabel).join("+")}
+                      {chartTooltip.entry.skewMs !== undefined && (
+                        <span className="ml-1 text-muted-foreground">(±{fmtMs(chartTooltip.entry.skewMs)}ms)</span>
+                      )}
                     </span>
                   )}
                   {/* 連続の 1 回目は間隔を持たない (ms: 0 のダミー) ので、数値の代わりに「開始」と出す */}

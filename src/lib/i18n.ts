@@ -134,6 +134,11 @@ const ja = {
   axisMaxLabel: "縦軸の上限",
   // グラフのレーンの選択肢 (最後に入力したレーンを追う)
   auto: "自動",
+  // グラフのレーンの選択肢 (全部のレーンの入力を 1 本のグラフで見る。トリルなど)
+  allLanes: "全レーン",
+  // 全レーンのとき: 同時押しの、最初の入力から最後の入力までのずれ
+  skewAvg: "同時ズレ 平均",
+  skewMax: "同時ズレ 最大",
   // 縦軸を目標や上限の線のまわりに拡大する選択肢 (Constant / Sustain)
   axisFocus: "フォーカス",
   // グラフの線の種類 (1 回ごとの点をつなぐ / 直近 5 回の移動平均)
@@ -273,6 +278,9 @@ const en: Record<TextKey, string> = {
   axisMaxAuto: "Max auto",
   axisMaxLabel: "Vertical axis maximum",
   auto: "Auto",
+  allLanes: "All lanes",
+  skewAvg: "Skew avg",
+  skewMax: "Skew max",
   axisFocus: "Focus",
   lineRaw: "Raw",
   lineTrend: "Moving avg",

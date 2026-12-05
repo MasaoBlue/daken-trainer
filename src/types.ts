@@ -56,6 +56,9 @@ export interface ScrInfo {
   // 離した時刻を拾えた入力だけで計算する
   avgHoldMs: number | null;
   avgGapMs: number | null;
+  // 全レーンだけ: 同時押しのずれ (最初の入力から最後の入力まで) の平均と最大。同時押しが無ければ null
+  avgSkewMs?: number | null;
+  maxSkewMs?: number | null;
 }
 
 export interface IntervalEntry {
@@ -67,6 +70,10 @@ export interface IntervalEntry {
   // この入力の時刻 (アプリ起動からの ms。タイムラインのノーツと同じ基準)。
   // グラフの点とレーンのノーツを対応づけるのに使う
   t?: number;
+  // グラフの対象が「全レーン」のときだけ: この 1 回に含まれるレーン (同時押しなら複数。先頭が最初に押したレーン)
+  lanes?: string[];
+  // 同時押しのとき、最初の入力から最後の入力までのずれ (ms)
+  skewMs?: number;
 }
 
 export type ChallengeState = "idle" | "ready" | "running" | "done";

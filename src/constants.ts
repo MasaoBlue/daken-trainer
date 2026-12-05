@@ -120,6 +120,18 @@ export const SCR_INPUT_DEDUP_MS = 300;
 // という不整合が出るので、SCR_INPUT_DEDUP_MS と同値以上に揃える。
 export const AXIS_TIMEOUT = SCR_INPUT_DEDUP_MS;
 export const SCR_RESET_MS = 300;
+
+// グラフの対象を「全レーン」にするときのレーン id (トリルなど、複数のレーンにまたがる入力のリズムを見る)
+export const ALL_LANES = "ALL";
+
+// 全レーンのグラフで、別のレーンの入力を「同時押し」として 1 回にまとめる時間 (ms)。
+// 同時に押したつもりでも実際のコントローラーでは 10〜30ms ずれるので、それは 1 回として扱いたい。
+// 一方で速いトリルの隣り合う入力 (32 分で 50ms 前後) はまとめたくないので、
+// それまでの平均間隔の 35% までとし、12〜40ms の範囲に収める。平均がまだ無いときは 25ms
+export function chordWindowMs(avgIntervalMs: number | null): number {
+  if (avgIntervalMs === null) return 25;
+  return Math.min(40, Math.max(12, avgIntervalMs * 0.35));
+}
 export const CHART_BAR_W = 10;
 // グラフ canvas の初期幅。実際の幅は表示後にコンテナに合わせて追従する
 // (カード内の幅 570px から、左の数値欄 150px を引いた値)
