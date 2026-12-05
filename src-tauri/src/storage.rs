@@ -47,7 +47,7 @@ pub fn default_config() -> Value {
         "display": {
             "side": "1P",
             "greenNum": 1000,
-            "gridMode": "time",
+            "gridMode": "scr",
             "gridSubdivision": 4,
             "chartScale": "linear",
             "chartMaxMs": "auto",

@@ -1139,8 +1139,8 @@ export default function App() {
   // 設定値の state/ref は最初ハードコードのデフォルトで初期化。
   // 起動直後の useEffect で config.json から読み込んだ値で上書きされる。
   // グリッド設定
-  const [gridMode, setGridMode] = useState<GridMode>("time");
-  const gridModeRef = useRef<GridMode>("time");
+  const [gridMode, setGridMode] = useState<GridMode>("scr");
+  const gridModeRef = useRef<GridMode>("scr");
   // bpm/scr モード時の補助線間隔 (4分/8分/16分)
   const [gridSub, setGridSub] = useState<4 | 8 | 16>(4);
   const gridSubRef = useRef<4 | 8 | 16>(4);
