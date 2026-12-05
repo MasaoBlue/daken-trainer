@@ -32,7 +32,7 @@ pub fn default_config() -> Value {
             "gridMode": "time",
             "gridSubdivision": 4,
             "chartScale": "linear",
-            "chartMaxMs": 500,
+            "chartMaxMs": "auto",
             "chartOverflow": "scroll"
         },
         "tempo": {

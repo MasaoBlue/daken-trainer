@@ -104,7 +104,6 @@ export const SCR_INPUT_DEDUP_MS = 300;
 // という不整合が出るので、SCR_INPUT_DEDUP_MS と同値以上に揃える。
 export const AXIS_TIMEOUT = SCR_INPUT_DEDUP_MS;
 export const SCR_RESET_MS = 500;
-export const SPAN_RETAIN = 600000;
 export const CHART_BAR_W = 10;
 // グラフ canvas の初期幅。実際の幅は表示後にコンテナに合わせて追従する
 // (カード内の幅 570px から、左の数値欄 150px を引いた値)
@@ -114,7 +113,8 @@ export const CHART_PAD_L = 42;
 export const GREEN_NUM_DEFAULT = 1000;
 // 棒グラフ (間隔(ms) 表示) の縦軸上限の選択肢
 export const CHART_MAX_MS_OPTIONS = [500, 400, 300, 200, 150] as const;
-export const CHART_MAX_MS_DEFAULT = 500;
+// 既定は「自動」(入力に合わせて決める)
+export const CHART_MAX_MS_DEFAULT: number | "auto" = "auto";
 
 // 旧 localStorage キーはマイグレーション専用となったため lib/storage.ts に
 // 集約 (こちらからは削除)。

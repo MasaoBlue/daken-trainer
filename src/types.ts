@@ -64,6 +64,9 @@ export interface IntervalEntry {
   // 鍵盤だけ: この間隔のうち、前の入力を押していた時間 (前の押し始め → 離す)。
   // 残り (ms - holdMs) が離していた時間。離した時刻を拾えなかったときは無い
   holdMs?: number;
+  // この入力の時刻 (アプリ起動からの ms。タイムラインのノーツと同じ基準)。
+  // グラフの点とレーンのノーツを対応づけるのに使う
+  t?: number;
 }
 
 export type ChallengeState = "idle" | "ready" | "running" | "done";
@@ -156,8 +159,9 @@ export interface AppConfig {
     gridSubdivision: 4 | 8 | 16;
     // 棒グラフの Y軸。linear = 間隔 (ms、標準) / log = 音符 (何分相当か)
     chartScale?: "log" | "linear";
-    // 棒グラフ (linear 表示) の縦軸上限 ms。500 (標準) / 400 / 300 / 200
-    chartMaxMs?: number;
+    // 棒グラフ (linear 表示) の縦軸上限 ms。500 / 400 / 300 / 200 / 150。
+    // "auto" (標準) = 入力に合わせて 200〜500 の間で決める
+    chartMaxMs?: number | "auto";
     // バーが表示幅を超えたとき。scroll = 最新を追ってスクロール (標準) / fit = 細くして全部表示
     chartOverflow?: "scroll" | "fit";
     // 表示言語。未設定なら起動時にロケールから決める

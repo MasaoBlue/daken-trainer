@@ -17,13 +17,13 @@ import { Play, ChevronsRight, Settings } from "lucide-react";
 import "./App.css";
 
 import type {
-  InputEvent, Binding, KeyConfig, Channel, LaneDef,
+  InputEvent, Binding, KeyConfig, Channel, Span, LaneDef,
   GridMode, ScrInfo, IntervalEntry, ChallengeState,
   AppConfig, AppMode, AppRecords, ChallengeRecord, DrillResult, RapidPressResult, ConstantResult,
   ConstantNoteDiv, ConstantSettings, SustainSettings,
 } from "./types";
 import {
-  CANVAS_H, HEADER_H, AXIS_TIMEOUT, SCR_INPUT_DEDUP_MS, SCR_RESET_MS, SPAN_RETAIN,
+  CANVAS_H, HEADER_H, AXIS_TIMEOUT, SCR_INPUT_DEDUP_MS, SCR_RESET_MS,
   CHART_BAR_W, CHART_W, CHART_H, CHART_PAD_L, GREEN_NUM_DEFAULT,
   LANE_DEFS, KEY_DEFS, laneAccentColor, lanesForSide,
   FREE_TARGET_DIVS, SUSTAIN_DEFAULTS, normalizeSustainSettings, resolveSustainLimitMs, roundMs, fmtMs,
@@ -93,6 +93,17 @@ function bindSlotClass(isAssigning: boolean, hasBinding: boolean, otherAssigning
 
 // ---- Canvas 描画 -----------------------------------------------------------
 
+// ノーツ (スパン) は消さずに全部持つので、描画や当たり判定では必要な範囲だけを見る。
+// スパンは押し始めの時刻の順に並んでいる。押し始めが t 以降の最初のスパンの位置を返す (無ければ length)
+function firstSpanFrom(spans: Span[], t: number): number {
+  let lo = 0, hi = spans.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (spans[mid].start < t) lo = mid + 1; else hi = mid;
+  }
+  return lo;
+}
+
 function drawTimeline(
   ctx: CanvasRenderingContext2D,
   channels: Channel[],
@@ -108,6 +119,8 @@ function drawTimeline(
   challengeRange: { startMs: number; endMs: number } | null,
   activeLaneId: string | null,
   gridSub: 4 | 8 | 16,
+  // グラフでマウスを乗せている点に対応する入力 (そのノーツだけを明るく残し、ほかを暗くする)。無ければ null
+  mark: { laneId: string; t: number } | null,
 ) {
   ctx.clearRect(0, 0, width, CANVAS_H);
   ctx.fillStyle = "#111";
@@ -126,7 +139,9 @@ function drawTimeline(
 
     // アクティブ中のスパンがあればヘッダーを薄く着色
     const ch = channels.find((c) => c.id === lane.id);
-    const activeSpan = ch?.spans.find(s => s.end === null);
+    // 押している最中のスパンは、あれば必ず最後の 1 つ (前のスパンを閉じてから次を足すので)
+    const lastSpan = ch?.spans.at(-1);
+    const activeSpan = lastSpan && lastSpan.end === null ? lastSpan : undefined;
     if (activeSpan) {
       const activeColor = activeSpan.direction !== undefined && activeSpan.direction < 0
         ? (lane.axisColorNeg ?? lane.noteColor)
@@ -184,11 +199,16 @@ function drawTimeline(
       ctx.globalAlpha = 1.0;
     }
     if (!ch) continue;
-    for (const span of ch.spans) {
+    // 表示範囲に掛かるスパンだけを描く。下端より前に始まって範囲に掛かるのは直前のスパンだけだが、
+    // 離した時刻の僅かなずれを見込んで 2 つ手前から始める
+    const spans = ch.spans;
+    for (let si = Math.max(0, firstSpanFrom(spans, viewNowMs - timeWindow) - 2); si < spans.length; si++) {
+      const span = spans[si];
       const activeEnd = isLive ? realNowMs : viewNowMs;
       const yTop    = span.end !== null ? tToY(span.end) : tToY(activeEnd);
       const yBottom = tToY(span.start);
-      if (yTop > BODY_BOTTOM || yBottom < HEADER_H) continue;
+      if (yBottom < HEADER_H) break; // これ以降は表示範囲より新しい
+      if (yTop > BODY_BOTTOM) continue;
       const drawTop    = Math.max(yTop,    HEADER_H);
       const drawBottom = Math.min(yBottom, BODY_BOTTOM);
       const color = ch.kind === "button"
@@ -318,11 +338,53 @@ function drawTimeline(
       }
       const scrRight = laneDefs[laneDefs.length - 1].id === "SCR";
       const lx = scrRight ? scrX + (scrLane?.w ?? 0) - 4 : scrX + 1;
-      // 計測している時間の範囲。Constant の目標の線と同じ黄 (「測っている対象」の色)
-      ctx.fillStyle = "#ff3";
+      // 計測している時間の範囲 (色は使わず白)
+      ctx.fillStyle = "#e8e8e8";
       ctx.globalAlpha = 0.9;
       ctx.fillRect(lx, clampTop, 3, clampBottom - clampTop);
       ctx.globalAlpha = 1.0;
+    }
+  }
+
+  // グラフでマウスを乗せている点の入力: レーン全体を暗くして、その入力のノーツだけを明るく描き直す
+  if (mark) {
+    ctx.fillStyle = "#111";
+    ctx.globalAlpha = 0.6;
+    ctx.fillRect(0, HEADER_H, width, CANVAS_H - HEADER_H);
+    ctx.globalAlpha = 1.0;
+    let mx = 0;
+    for (const lane of laneDefs) {
+      if (lane.id !== mark.laneId) { mx += lane.w; continue; }
+      const pad = Math.max(2, Math.floor(lane.w * 0.06));
+      const TICK_H = 5;
+      const lx = mx + pad, lw = lane.w - pad * 2;
+      for (const ch of channels) {
+        if (ch.id !== lane.id) continue;
+        // 同じ入力なら押し始めの時刻は一致する (念のため 2ms まで許す)
+        const span = ch.spans[firstSpanFrom(ch.spans, mark.t - 2)];
+        if (!span || Math.abs(span.start - mark.t) > 2) continue;
+        const color = ch.kind === "button"
+          ? lane.noteColor
+          : ((span.direction ?? 1) > 0 ? (lane.axisColorPos ?? lane.noteColor) : (lane.axisColorNeg ?? lane.noteColor));
+        const yTop = tToY(span.end ?? (isLive ? realNowMs : viewNowMs));
+        const yBottom = tToY(span.start);
+        if (yTop > BODY_BOTTOM || yBottom < HEADER_H) break;
+        // 押している間の帯 (通常より濃く)
+        const bodyTop = Math.max(yTop, HEADER_H);
+        const bodyBottom = Math.min(yBottom - TICK_H, BODY_BOTTOM);
+        if (bodyBottom > bodyTop) {
+          ctx.globalAlpha = 0.5; ctx.fillStyle = color;
+          ctx.fillRect(lx + 1, bodyTop, lw - 2, bodyBottom - bodyTop);
+          ctx.globalAlpha = 1.0;
+        }
+        // 押し始めの帯
+        if (yBottom <= BODY_BOTTOM) {
+          const top = Math.max(yBottom - TICK_H, HEADER_H);
+          if (yBottom > top) { ctx.fillStyle = color; ctx.fillRect(lx, top, lw, yBottom - top); }
+        }
+        break;
+      }
+      break;
     }
   }
 }
@@ -580,6 +642,11 @@ function chartLayout(overflow: ChartOverflow, containerW: number, count: number,
 }
 
 // Constant / Sustain の許容範囲の外側の色。判定の SLOW / FAST の文字 (text-red-400 / text-blue-400) と同じ
+// 縦軸の上限「自動」の範囲と刻み (ms)
+const CHART_AUTO_MIN_MS = 200;
+const CHART_AUTO_MAX_MS = 500;
+const CHART_AUTO_STEP_MS = 50;
+
 const ZONE_SLOW_COLOR = "#f87171";
 const ZONE_FAST_COLOR = "#60a5fa";
 
@@ -944,7 +1011,7 @@ function drawBarChart(
       const x1 = plotX + si * barW;
       const x2 = plotX + (ei - 1) * barW + barW;
       const ly = PAD_T + plotH - 1;
-      ctx.fillStyle = "#ff3"; // タイムラインの時間範囲の線と同じ黄
+      ctx.fillStyle = "#e8e8e8"; // タイムラインの時間範囲の線と同じ白
       ctx.globalAlpha = 0.9;
       ctx.fillRect(x1, ly, x2 - x1, 2);
       ctx.globalAlpha = 1.0;
@@ -1075,6 +1142,8 @@ export default function App() {
   const [keyConfig, setKeyConfig] = useState<KeyConfig>({});
   const keyConfigRef    = useRef<KeyConfig>({});
   const [showConfig, setShowConfig] = useState(false);
+  // 「全クリア」を押して、確認を出している間 true
+  const [confirmClear, setConfirmClear] = useState(false);
   const [assigningTarget, setAssigningTarget] = useState<string | null>(null);
   const assigningRef    = useRef<string | null>(null);
 
@@ -1089,8 +1158,19 @@ export default function App() {
   const chartOverflowRef = useRef<ChartOverflow>("scroll");
   const chartBarWRef = useRef<number>(CHART_BAR_W);
   // 縦軸の上限 (間隔(ms) 表示のとき。Constant は目標間隔まわりを自動拡大するので対象外)
-  const [chartMaxMs, setChartMaxMs] = useState<number>(CHART_MAX_MS_DEFAULT);
-  const chartMaxMsRef = useRef<number>(CHART_MAX_MS_DEFAULT);
+  // "auto" = 入力に合わせて決める (effectiveChartMax を参照)
+  const [chartMaxMs, setChartMaxMs] = useState<number | "auto">(CHART_MAX_MS_DEFAULT);
+  const chartMaxMsRef = useRef<number | "auto">(CHART_MAX_MS_DEFAULT);
+  // 今の縦軸の上限 (ms)。「自動」のときは 200ms から始めて、グラフに出ている間隔の最大が
+  // 収まるところまで 50ms 刻みで広げる (上限 500ms)。グラフが新しい連続に切り替わると 200ms に戻る。
+  // 描画ループからも呼ぶので ref だけを読む
+  const effectiveChartMax = (): number => {
+    const sel = chartMaxMsRef.current;
+    if (sel !== "auto") return sel;
+    let max = 0;
+    for (const e of intervalHistoryRef.current) if (e.ms > max) max = e.ms;
+    return Math.min(CHART_AUTO_MAX_MS, Math.max(CHART_AUTO_MIN_MS, Math.floor(max / CHART_AUTO_STEP_MS) * CHART_AUTO_STEP_MS + CHART_AUTO_STEP_MS));
+  };
   // Constant / Sustain の縦軸: true = 目標や上限の線のまわりに拡大する (フォーカス) /
   // false = Free と同じく 0ms から chartMaxMs まで。Free / Challenge では使わない。
   // 保存はしない。モードを切り替えるたび (起動時も) フォーカスに戻す
@@ -1107,6 +1187,10 @@ export default function App() {
   // Challenge / Constant モード時は最初の入力で自動的にそのレーンへ切り替わる。
   const [graphLane, setGraphLane] = useState<string>("SCR");
   const graphLaneRef = useRef<string>("SCR");
+  // Free でグラフのレーンを固定しているときの、そのレーン。null = 自動 (最後に入力したレーンを追う)。
+  // Challenge / Constant / Sustain は常に自動検出なので使わない。保存はしない
+  const [graphLanePin, setGraphLanePin] = useState<string | null>(null);
+  const graphLanePinRef = useRef<string | null>(null);
   // graphLane が指すレーンの内部状態 (count / interval / 直前入力時刻 / 1セッション平均)
   const graphLaneCountRef = useRef(0);
   const graphLanePrevTimeRef = useRef<number | null>(null);
@@ -1173,6 +1257,58 @@ export default function App() {
     el.style.left = `${left}px`;
     el.style.top = `${top}px`;
   };
+  // ---- グラフとレーン (タイムライン) の連動 ----
+  // グラフの点にマウスを乗せている間、レーンの表示をその入力が中央に来る位置へ一時的に動かす。
+  // ここには動かす前の再生状態を入れておき、マウスを外したら戻す。クリックしたら捨てる (その位置で停止)
+  const chartLinkSavedRef = useRef<{ pb: { mode: PlaybackMode; viewMs: number; startedAt: number }; pausedMax: number | null } | null>(null);
+  // レーンの表示を、時刻 t の入力が中央に来る位置にする (停止状態)。
+  // 最新の入力は「今」より先を表示できないので、中央より上に来る (目印の線で位置を示す)
+  const previewTimelineAt = (t: number) => {
+    const nowMs = performance.now() - startRef.current;
+    if (chartLinkSavedRef.current === null) {
+      chartLinkSavedRef.current = { pb: { ...playbackRef.current }, pausedMax: pausedMaxMsRef.current };
+    }
+    if (pausedMaxMsRef.current === null) pausedMaxMsRef.current = nowMs;
+    const viewMs = Math.max(0, Math.min(nowMs, t + (greenNumRef.current * 1000 / 600) / 2));
+    playbackRef.current = { mode: "paused", viewMs, startedAt: 0 };
+  };
+  // マウスを外したとき: レーンの表示を動かす前の状態に戻す
+  const endTimelinePreview = () => {
+    const saved = chartLinkSavedRef.current;
+    if (saved === null) return;
+    chartLinkSavedRef.current = null;
+    playbackRef.current = saved.pb;
+    pausedMaxMsRef.current = saved.pausedMax;
+  };
+  // クリックしたとき: 今の位置で停止したままにする
+  const pinTimelinePreview = () => {
+    if (chartLinkSavedRef.current === null) return;
+    chartLinkSavedRef.current = null;
+    setMode("paused");
+  };
+  // レーン側でノーツにマウスを乗せたとき: グラフの同じ点にツールチップを出し、見える位置までスクロールする
+  const focusChartPoint = (idx: number | null) => {
+    if (idx === null) {
+      if (timelineHoverRef.current) { timelineHoverRef.current = false; setChartTooltip(null); }
+      return;
+    }
+    const entry = intervalHistoryRef.current[idx];
+    if (!entry) return;
+    timelineHoverRef.current = true;
+    const barW = chartBarWRef.current;
+    const x = CHART_PAD_L + idx * barW + barW / 2;
+    const cont = chartContainerRef.current;
+    if (cont) {
+      const margin = 24;
+      if (x - cont.scrollLeft < CHART_PAD_L + margin) cont.scrollLeft = Math.max(0, x - CHART_PAD_L - margin);
+      else if (x - cont.scrollLeft > cont.clientWidth - margin) cont.scrollLeft = x - cont.clientWidth + margin;
+    }
+    setChartTooltip(prev => prev && prev.idx === idx + 1 && prev.entry === entry ? prev : { x, y: CHART_H / 2, entry, idx: idx + 1 });
+  };
+  // ツールチップをレーン側から出しているあいだ true
+  const timelineHoverRef = useRef(false);
+  const focusChartPointRef = useRef(focusChartPoint);
+  focusChartPointRef.current = focusChartPoint;
   const latestInfoRef = useRef(inputInfo);
   latestInfoRef.current = inputInfo;
   // 今グラフに出す平均の線 (描画ループから呼ぶので ref だけを読む)。
@@ -1285,7 +1421,8 @@ export default function App() {
           chartOverflowRef.current = config.display.chartOverflow;
           setChartOverflow(config.display.chartOverflow);
         }
-        const savedMax = CHART_MAX_MS_OPTIONS.find(v => v === config.display.chartMaxMs);
+        const savedMax = config.display.chartMaxMs === "auto" ? "auto" as const
+          : CHART_MAX_MS_OPTIONS.find(v => v === config.display.chartMaxMs);
         if (savedMax !== undefined) {
           chartMaxMsRef.current = savedMax;
           setChartMaxMs(savedMax);
@@ -1414,7 +1551,7 @@ export default function App() {
   useEffect(() => {
     if (axisCtxRef.current) {
       const ci = computeConstantInfo(appMode, bpm, constantSettings.noteDiv, constantSettings.thresholdRatio, resolveSustainLimitMs(sustainSettings, bpm), null, freeTargetDiv);
-      const linRange = computeLinRange(ci, chartMaxMs, chartFocus);
+      const linRange = computeLinRange(ci, effectiveChartMax(), chartFocus);
       drawYAxisLabels(axisCtxRef.current, CHART_H, bpm, chartScale, linRange, ci, null);
       // 平均の線を出している最中なら、描画ループが次のフレームで数字を描き直す
       axisAvgKeyRef.current = "";
@@ -1560,6 +1697,15 @@ export default function App() {
       const resolved = resolveChannel(keyConfigRef.current, ev);
       if (resolved === null) return;
 
+      // 過去を表示している (停止 / 再生) 間に入力が来たら、ライブ表示に戻す。
+      // グラフの点に乗せてレーンを一時的に動かしている間も同じ (戻す先の状態も捨てる)
+      if (ev.kind !== "ButtonUp" && playbackRef.current.mode !== "live") {
+        chartLinkSavedRef.current = null;
+        pausedMaxMsRef.current = null;
+        playbackRef.current = { mode: "live", viewMs: nowJs, startedAt: 0 };
+        setMode("live");
+      }
+
       // Challenge: 結果表示中 (done) でも、一度手を止めたあとの入力なら新しい run を始める。
       // ready に戻すだけで、running への遷移は直後の ready 判定に任せる。
       const rearmChallenge = () => {
@@ -1586,11 +1732,11 @@ export default function App() {
           graphLaneDirStatsRef.current = { negSum: 0, negN: 0, posSum: 0, posN: 0 };
           graphLaneHoldStatsRef.current = { holdSum: 0, gapSum: 0, n: 0 };
           if (challengeStateRef.current !== "running") {
-            intervalHistoryRef.current = [{ ms: 0, dir }];
+            intervalHistoryRef.current = [{ ms: 0, dir, t: nowJs }];
             challengeBarStartIdx.current = 0;
             challengeBarEndIdx.current = 0;
           } else {
-            intervalHistoryRef.current = [...intervalHistoryRef.current, { ms: 0, dir }];
+            intervalHistoryRef.current = [...intervalHistoryRef.current, { ms: 0, dir, t: nowJs }];
           }
         }
         graphLaneCountRef.current += 1;
@@ -1618,7 +1764,7 @@ export default function App() {
             ? Math.min(intervalMs, roundMs(prevHoldMs)) : undefined;
           intervalHistoryRef.current = [
             ...intervalHistoryRef.current,
-            holdMs !== undefined ? { ms: intervalMs, dir, holdMs } : { ms: intervalMs, dir },
+            holdMs !== undefined ? { ms: intervalMs, dir, holdMs, t: nowJs } : { ms: intervalMs, dir, t: nowJs },
           ];
           if (holdMs !== undefined) {
             const hs = graphLaneHoldStatsRef.current;
@@ -1753,8 +1899,8 @@ export default function App() {
           setChallengeScrCount(challengeScrCountRef.current);
         }
 
-        // Free モードでは、最後に入力されたレーンをグラフの対象にする
-        if (appModeRef.current === "free") switchGraphLane("SCR");
+        // Free モードでは、最後に入力されたレーンをグラフの対象にする (レーンを固定しているときは変えない)
+        if (appModeRef.current === "free" && graphLanePinRef.current === null) switchGraphLane("SCR");
 
         // === graphLane 処理 (現 graphLane が SCR ならここで反映される) ===
         handleGraphLaneInput("SCR", dir);
@@ -1805,8 +1951,8 @@ export default function App() {
             challengeKeyCountRef.current += 1;
             setChallengeKeyCount(challengeKeyCountRef.current);
           }
-          // Free モードでは、最後に入力されたレーンをグラフの対象にする
-          if (appModeRef.current === "free") switchGraphLane(resolved.laneId);
+          // Free モードでは、最後に入力されたレーンをグラフの対象にする (レーンを固定しているときは変えない)
+          if (appModeRef.current === "free" && graphLanePinRef.current === null) switchGraphLane(resolved.laneId);
           // graphLane が一致するならグラフ・Input Info を更新
           handleGraphLaneInput(resolved.laneId, 0);
           // ready 状態の Constant モード等が最初の入力をフックする経路
@@ -1855,7 +2001,7 @@ export default function App() {
       axisCtxRef.current = axisCanvasRef.current.getContext("2d");
       if (axisCtxRef.current) {
         const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current, resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current), goalCountRef.current, freeTargetDivRef.current);
-        const linRange = computeLinRange(ci, chartMaxMsRef.current, chartFocusRef.current);
+        const linRange = computeLinRange(ci, effectiveChartMax(), chartFocusRef.current);
         drawYAxisLabels(axisCtxRef.current, CHART_H, bpmRef.current, chartScaleRef.current, linRange, ci, null);
         axisAvgKeyRef.current = "";
       }
@@ -1883,7 +2029,7 @@ export default function App() {
               ? { startIdx: challengeBarStartIdx.current, endIdx: challengeBarEndIdx.current }
               : null;
             const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current, resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current), goalCountRef.current, freeTargetDivRef.current);
-            const linRange = computeLinRange(ci, chartMaxMsRef.current, chartFocusRef.current);
+            const linRange = computeLinRange(ci, effectiveChartMax(), chartFocusRef.current);
             drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cbr, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW, sideRef.current, chartEmphasisDirRef.current, currentAvgLine(), chartHoverIdxRef.current, chartKeyFocusRef.current);
           }
         }
@@ -1991,16 +2137,7 @@ export default function App() {
         for (const cb of graphLaneResetCallbacks.current) cb(finalCount);
       }
 
-      const cutoff = nowMs - SPAN_RETAIN;
-      for (const ch of channelsRef.current) {
-        if (ch.spans.length > 0 && (ch.spans[0].end ?? nowMs) < cutoff) {
-          ch.spans = ch.spans.filter((s) => (s.end ?? nowMs) > cutoff);
-        }
-      }
-      // SCR セッション履歴も同じ window 内に保持
-      if (scrSessionsRef.current.length > 0 && scrSessionsRef.current[0].lastInputMs < cutoff) {
-        scrSessionsRef.current = scrSessionsRef.current.filter(s => s.lastInputMs >= cutoff);
-      }
+      // ノーツと SCR セッション履歴は、アプリを閉じるまで消さない (起動時点までさかのぼれる)
 
       const pb = playbackRef.current;
       let viewNowMs: number;
@@ -2017,7 +2154,7 @@ export default function App() {
 
       if (sliderRef.current && !dragRef.current) {
         const sliderMax = pb.mode === "live" ? nowMs : (pausedMaxMsRef.current ?? nowMs);
-        const minMs = Math.max(0, sliderMax - SPAN_RETAIN);
+        const minMs = 0;
         sliderRef.current.min = String(minMs);
         sliderRef.current.max = String(sliderMax);
         sliderRef.current.value = String(viewNowMs);
@@ -2041,7 +2178,12 @@ export default function App() {
         drawTimeline(ctxRef.current, channelsRef.current, viewNowMs, nowMs, pb.mode === "live",
           canvasRef.current.width, gridModeRef.current, bpmRef.current,
           scrSessionsRef.current, orderedLanes,
-          greenNumRef.current * 1000 / 600, cRange, activeLane, gridSubRef.current);
+          greenNumRef.current * 1000 / 600, cRange, activeLane, gridSubRef.current,
+          (() => {
+            const hi = chartHoverIdxRef.current;
+            const mt = hi !== null ? intervalHistoryRef.current[hi]?.t : undefined;
+            return mt !== undefined ? { laneId: graphLaneRef.current, t: mt } : null;
+          })());
       }
       if (chartCtxRef.current && chartCanvasRef.current) {
         const cs = challengeStateRef.current;
@@ -2062,12 +2204,13 @@ export default function App() {
           }
         }
         const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current, resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current), goalCountRef.current, freeTargetDivRef.current);
-        const linRange = computeLinRange(ci, chartMaxMsRef.current, chartFocusRef.current);
+        const linRange = computeLinRange(ci, effectiveChartMax(), chartFocusRef.current);
         const avgLine = currentAvgLine();
         const hoverY = drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cBarRange, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW, sideRef.current, chartEmphasisDirRef.current, avgLine, chartHoverIdxRef.current, chartKeyFocusRef.current);
         placeChartTooltip(hoverY);
-        // 縦軸の数字は別の canvas なので、平均の線の出し入れ・値の変化があったときだけ描き直す
-        const avgKey = avgLine ? `${avgLine.ms}|${avgLine.color}` : "";
+        // 縦軸の数字は別の canvas なので、平均の線の出し入れ・値の変化があったときと、
+        // 縦軸の範囲が変わったとき (上限「自動」) だけ描き直す
+        const avgKey = `${linRange.minMs}-${linRange.maxMs}|${avgLine ? `${avgLine.ms}|${avgLine.color}` : ""}`;
         if (avgKey !== axisAvgKeyRef.current && axisCtxRef.current) {
           axisAvgKeyRef.current = avgKey;
           drawYAxisLabels(axisCtxRef.current, CHART_H, bpmRef.current, chartScaleRef.current, linRange, ci, avgLine);
@@ -2143,8 +2286,7 @@ export default function App() {
       if (pausedMaxMsRef.current === null) {
         pausedMaxMsRef.current = performance.now() - startRef.current;
       }
-      const minMs = Math.max(0, (pausedMaxMsRef.current ?? 0) - SPAN_RETAIN);
-      playbackRef.current = { mode: "paused", viewMs: Math.max(minMs, viewMs), startedAt: 0 };
+      playbackRef.current = { mode: "paused", viewMs: Math.max(0, viewMs), startedAt: 0 };
       setMode("paused");
     };
     const onWheel = (e: WheelEvent) => {
@@ -2175,11 +2317,57 @@ export default function App() {
       playbackRef.current.viewMs = Math.max(0, Math.min(dragRef.current.startViewMs + dy * getMsPerPx() * 3, nowMs));
     };
     const onMouseUp = () => { dragRef.current = null; };
+    // グラフのレーンのノーツにマウスを乗せたら、グラフの同じ点に注目させる
+    const onHover = (e: MouseEvent) => {
+      if (dragRef.current) return;
+      const rect = canvas.getBoundingClientRect();
+      const x = e.clientX - rect.left, y = e.clientY - rect.top;
+      const laneId = graphLaneRef.current;
+      let lx = 0, laneW = 0, found = false;
+      for (const lane of lanesForSide(sideRef.current)) {
+        if (lane.id === laneId) { laneW = lane.w; found = true; break; }
+        lx += lane.w;
+      }
+      if (!found || x < lx || x >= lx + laneW || y <= HEADER_H) { focusChartPointRef.current(null); return; }
+      const nowMs = performance.now() - startRef.current;
+      const pb = playbackRef.current;
+      const viewMs = pb.mode === "live" ? nowMs : pb.mode === "playing" ? pb.viewMs + (nowMs - pb.startedAt) : pb.viewMs;
+      const msPerPx = getMsPerPx();
+      const cursorT = viewMs - (y - HEADER_H) * msPerPx;
+      const tol = 5 * msPerPx; // 上下 5px ぶんの遊び
+      // カーソルの時刻に掛かっているノーツの、押し始めの時刻
+      let start: number | null = null;
+      for (const ch of channelsRef.current) {
+        if (ch.id !== laneId) continue;
+        for (let i = Math.max(0, firstSpanFrom(ch.spans, cursorT - tol) - 2); i < ch.spans.length; i++) {
+          const sp = ch.spans[i];
+          if (sp.start - tol > cursorT) break;
+          if (cursorT >= sp.start - tol && cursorT <= (sp.end ?? nowMs) + tol
+            && (start === null || Math.abs(sp.start - cursorT) < Math.abs(start - cursorT))) start = sp.start;
+        }
+      }
+      if (start === null) { focusChartPointRef.current(null); return; }
+      // その時刻の入力に当たる、グラフの点 (同じ入力なら時刻は一致する。念のため 2ms まで許す)
+      const hist = intervalHistoryRef.current;
+      let best = -1, bestD = 2;
+      for (let i = 0; i < hist.length; i++) {
+        const ht = hist[i].t;
+        if (ht === undefined) continue;
+        const d = Math.abs(ht - start);
+        if (d <= bestD) { best = i; bestD = d; }
+      }
+      focusChartPointRef.current(best >= 0 ? best : null);
+    };
+    const onHoverEnd = () => focusChartPointRef.current(null);
+    canvas.addEventListener("mousemove", onHover);
+    canvas.addEventListener("mouseleave", onHoverEnd);
     canvas.addEventListener("wheel", onWheel, { passive: false });
     canvas.addEventListener("mousedown", onMouseDown);
     window.addEventListener("mousemove", onMouseMove);
     window.addEventListener("mouseup", onMouseUp);
     return () => {
+      canvas.removeEventListener("mousemove", onHover);
+      canvas.removeEventListener("mouseleave", onHoverEnd);
       canvas.removeEventListener("wheel", onWheel);
       canvas.removeEventListener("mousedown", onMouseDown);
       window.removeEventListener("mousemove", onMouseMove);
@@ -2215,6 +2403,7 @@ export default function App() {
   };
 
   const width = LANE_DEFS.reduce((s, d) => s + d.w, 0);
+  const laneLabel = (id: string) => LANE_DEFS.find(l => l.id === id)?.label ?? id;
 
   // モード選択。各モードのカードの一番上に差し込む
   const modeSelect = (
@@ -2227,6 +2416,8 @@ export default function App() {
         // Constant / Sustain に入ったときは、縦軸を必ずフォーカスから始める
         setChartFocus(true);
         chartFocusRef.current = true;
+        // Free に戻ったとき、レーンを固定していればそのレーンに戻す
+        if (m === "free" && graphLanePinRef.current !== null) switchGraphLane(graphLanePinRef.current);
       }}
     />
   );
@@ -2243,16 +2434,33 @@ export default function App() {
     keyConfigRef.current = newCfg; setKeyConfig(newCfg);
     updateConfig("input", { keyConfig: newCfg });
     assigningRef.current = null; setAssigningTarget(null);
+    setConfirmClear(false);
   };
-  const closeConfig = () => { assigningRef.current = null; setAssigningTarget(null); setShowConfig(false); };
+  const closeConfig = () => { assigningRef.current = null; setAssigningTarget(null); setConfirmClear(false); setShowConfig(false); };
 
   // KEY_DEFS imported from constants.ts
 
   return (
     <div className="min-h-screen bg-background text-foreground font-mono p-3 flex flex-col gap-2 items-center">
 
-      {/* 操作ボタン */}
+      {/* 上部の操作とメイン行。上部の 3 つの欄はメイン行の列 (左カラム / レーン / 右側) に幅を合わせる */}
+      <div className="flex flex-col gap-2 max-w-full">
+      {/* 上部: 左 = 表示言語 / レーンの上 = 再生の操作 (中央揃え) / 右 = 設定 */}
       <div className="flex gap-2 items-center">
+        <div className="w-[170px] shrink-0 flex justify-start">
+          {/* 表示言語 (選択肢は各言語の自称で固定) */}
+          <Segmented<Lang>
+            options={["ja", "en"]}
+            value={lang}
+            label={(l) => l === "ja" ? "日本語" : "English"}
+            onChange={(l) => {
+              setLang(l);
+              updateConfig("display", { language: l });
+            }}
+            buttonClassName="h-7 px-2"
+          />
+        </div>
+        <div className="shrink-0 flex gap-2 justify-center" style={{ width }}>
         <Button
           size="sm"
           variant="outline"
@@ -2271,26 +2479,17 @@ export default function App() {
         >
           <ChevronsRight className="w-3 h-3" /> {t("backToLive")}
         </Button>
-        {/* 表示言語 (選択肢は各言語の自称で固定) */}
-        <Segmented<Lang>
-          options={["ja", "en"]}
-          value={lang}
-          label={(l) => l === "ja" ? "日本語" : "English"}
-          onChange={(l) => {
-            setLang(l);
-            updateConfig("display", { language: l });
-          }}
-          className="ml-4"
-          buttonClassName="h-7 px-2"
-        />
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => setShowConfig(true)}
-          className="h-7 text-xs"
-        >
-          <Settings className="w-3 h-3" /> {t("keyConfig")}
-        </Button>
+        </div>
+        <div className="flex-1 flex justify-end">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setShowConfig(true)}
+            className="h-7 text-xs"
+          >
+            <Settings className="w-3 h-3" /> {t("keyConfig")}
+          </Button>
+        </div>
       </div>
 
       {/* メイン行: モード別パネル + canvas + スライダー + 設定パネル */}
@@ -2766,6 +2965,7 @@ export default function App() {
         </Card>
         </div>
       </div>
+      </div>
 
 
       {/* 棒グラフ (Canvas) */}
@@ -2774,18 +2974,30 @@ export default function App() {
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
               <CardTitle className="text-xs text-muted-foreground">{t("input")}</CardTitle>
-              {/* グラフの対象レーン。手で選べるのは Free のときだけ。Challenge / Constant / Sustain は
-                  自動検出なので、今どのレーンを見ているかが分かるよう、操作不可のまま表示する */}
+              {/* グラフの対象レーン。手で選べるのは Free のときだけ。
+                  自動 = 最後に入力したレーンを追う / レーンを選ぶ = そのレーンだけを常に表示する。
+                  Challenge / Constant / Sustain は常に自動検出なので、今どのレーンを見ているかが
+                  分かるよう、操作不可のまま「自動 (レーン名)」と表示する */}
               {(
                 <Select
-                  value={graphLane}
+                  value={appMode === "free" && graphLanePin !== null ? graphLanePin : "auto"}
                   disabled={appMode !== "free"}
-                  onValueChange={(v) => switchGraphLane(v)}
+                  onValueChange={(v) => {
+                    const pin = v === "auto" ? null : v;
+                    graphLanePinRef.current = pin;
+                    setGraphLanePin(pin);
+                    if (pin !== null) switchGraphLane(pin);
+                  }}
                 >
-                  <SelectTrigger className="h-6 w-24 text-xs">
-                    <SelectValue />
+                  <SelectTrigger className="h-6 w-36 text-xs">
+                    <SelectValue>
+                      {appMode === "free" && graphLanePin !== null
+                        ? laneLabel(graphLanePin)
+                        : `${t("auto")} (${laneLabel(graphLane)})`}
+                    </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
+                    <SelectItem value="auto" className="text-xs">{t("auto")}</SelectItem>
                     <SelectItem value="SCR" className="text-xs">Scratch</SelectItem>
                     {LANE_DEFS.filter(l => l.id.startsWith("KEY")).map(l => (
                       <SelectItem key={l.id} value={l.id} className="text-xs">{l.label}</SelectItem>
@@ -2807,7 +3019,7 @@ export default function App() {
                       chartFocusRef.current = true;
                       return;
                     }
-                    const ms = CHART_MAX_MS_OPTIONS.find(o => o === Number(v));
+                    const ms = v === "auto" ? "auto" as const : CHART_MAX_MS_OPTIONS.find(o => o === Number(v));
                     if (ms === undefined) return;
                     setChartMaxMs(ms);
                     chartMaxMsRef.current = ms;
@@ -2823,6 +3035,7 @@ export default function App() {
                     {(appMode === "constant" || appMode === "sustain") && (
                       <SelectItem value="focus" className="text-xs">{t("axisFocus")}</SelectItem>
                     )}
+                    <SelectItem value="auto" className="text-xs">{t("axisMaxAuto")}</SelectItem>
                     {CHART_MAX_MS_OPTIONS.map(ms => (
                       <SelectItem key={ms} value={String(ms)} className="text-xs">{t("axisMax", { ms })}</SelectItem>
                     ))}
@@ -2962,12 +3175,18 @@ export default function App() {
                   if (barIdx >= 0 && barIdx < intervals.length) {
                     const entry = intervals[barIdx];
                     const barCenterX = CHART_PAD_L + barIdx * barW + barW / 2;
+                    timelineHoverRef.current = false;
                     setChartTooltip({ x: barCenterX, y: e.clientY - rect.top, entry, idx: barIdx + 1 });
+                    // レーンの表示を、この入力が中央に来る位置へ動かす (マウスを外すと戻る)
+                    if (entry.t !== undefined) previewTimelineAt(entry.t);
                   } else {
                     setChartTooltip(null);
+                    endTimelinePreview();
                   }
                 }}
-                onMouseLeave={() => setChartTooltip(null)}
+                onMouseLeave={() => { setChartTooltip(null); endTimelinePreview(); }}
+                // クリック: レーンの表示をその位置で停止したままにする
+                onClick={pinTimelinePreview}
               />
             </div>
             {/* ツールチップ。横スクロールの枠の外に置く (枠の中だと端で切れる)。
@@ -3149,7 +3368,16 @@ export default function App() {
           </div>
 
           <div className="flex justify-between mt-1">
-            <Button variant="secondary" size="sm" onClick={clearAll}>{t("clearAll")}</Button>
+            {/* 全クリアは 1 回目では消さず、その場で確認を出す */}
+            {confirmClear ? (
+              <div className="flex items-center gap-2">
+                <span className="text-xs">{t("clearAllConfirm")}</span>
+                <Button variant="destructive" size="sm" onClick={clearAll}>{t("clearAllYes")}</Button>
+                <Button variant="outline" size="sm" onClick={() => setConfirmClear(false)}>{t("cancel")}</Button>
+              </div>
+            ) : (
+              <Button variant="secondary" size="sm" onClick={() => setConfirmClear(true)}>{t("clearAll")}</Button>
+            )}
             <Button variant="outline" size="sm" onClick={closeConfig}>{t("close")}</Button>
           </div>
         </DialogContent>

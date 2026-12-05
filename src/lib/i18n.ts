@@ -89,7 +89,11 @@ const ja = {
   scaleNote: "刻み(n分)",
   chartStart: "開始",
   axisMax: "上限 {ms}ms",
+  // 縦軸の上限を入力に合わせて決める選択肢
+  axisMaxAuto: "上限 自動",
   axisMaxLabel: "縦軸の上限",
+  // グラフのレーンの選択肢 (最後に入力したレーンを追う)
+  auto: "自動",
   // 縦軸を目標や上限の線のまわりに拡大する選択肢 (Constant / Sustain)
   axisFocus: "フォーカス",
   overflowScroll: "スクロール",
@@ -104,6 +108,9 @@ const ja = {
   scrPull: "引き",
   phoenixWan: "PHOENIXWAN (axis を線形コントローラとして扱う)",
   clearAll: "全クリア",
+  clearAllConfirm: "すべての割り当てを消しますか?",
+  clearAllYes: "クリアする",
+  cancel: "キャンセル",
   close: "閉じる",
 };
 
@@ -186,7 +193,9 @@ const en: Record<TextKey, string> = {
   scaleNote: "Note value (1/n)",
   chartStart: "Start",
   axisMax: "Max {ms}ms",
+  axisMaxAuto: "Max auto",
   axisMaxLabel: "Vertical axis maximum",
+  auto: "Auto",
   axisFocus: "Focus",
   overflowScroll: "Scroll",
   overflowFit: "Fit all",
@@ -200,6 +209,9 @@ const en: Record<TextKey, string> = {
   scrPull: "Pull",
   phoenixWan: "PHOENIXWAN (treat the axis as a linear controller)",
   clearAll: "Clear all",
+  clearAllConfirm: "Clear every binding?",
+  clearAllYes: "Clear",
+  cancel: "Cancel",
   close: "Close",
 };
 
