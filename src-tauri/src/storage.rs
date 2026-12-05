@@ -73,6 +73,7 @@ pub fn default_config() -> Value {
             "challenge": {},
             "constant": { "thresholdRatio": 0.20, "toleranceBy": "ratio", "toleranceMs": 10, "noteDivision": 16, "targetCount": 10 },
             "sustain": { "limitBy": "ms", "noteDivision": 16, "limitMs": 150, "targetCount": null },
+            "pattern": { "kind": "sight", "sightCount": 7, "streamCount": 20, "visible": 3, "includeScr": false, "chordMax": 2, "classic": "double" },
             "drill": {}
         }
     })

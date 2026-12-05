@@ -44,6 +44,9 @@ import { emphasize } from "@/lib/emphasize";
 import ConstantMode from "./components/ConstantMode";
 import SustainMode from "./components/SustainMode";
 import { ModeSelect } from "./components/ModeSelect";
+import PatternMode from "./components/PatternMode";
+import { PatternEngine, PATTERN_DEFAULTS, normalizePatternSettings, type PatternSettings } from "./lib/pattern";
+import { drawPatternGuide, PATTERN_BAND_H } from "./lib/patternDraw";
 
 // リポジトリの URL (About に出す) と、起動時の更新の確認
 import { REPO_URL, checkUpdate, type UpdateInfo } from "./lib/update";
@@ -403,6 +406,7 @@ const MODE_DEFS: ReadonlyArray<{ id: AppMode; name: string; desc: TextKey }> = [
   { id: "challenge", name: "Challenge", desc: "modeChallenge" },
   { id: "constant", name: "Constant", desc: "modeConstant" },
   { id: "sustain", name: "Sustain", desc: "modeSustain" },
+  { id: "pattern", name: "Pattern", desc: "modePattern" },
 ];
 
 // 棒グラフの Y軸スケール。画面上は「何を読む軸か」で表記する。
@@ -1332,6 +1336,13 @@ export default function App() {
   const constantSettingsRef = useRef<ConstantSettings>(CONSTANT_DEFAULTS);
   // Sustain モードの設定 (間隔の上限 / 目標枚数)。ref は描画ループから読む用
   const [sustainSettings, setSustainSettings] = useState<SustainSettings>(SUSTAIN_DEFAULTS);
+  // Pattern モード: 設定と、進行を持つエンジン (描画ループからも参照するので App が持つ)
+  const [patternSettings, setPatternSettings] = useState<PatternSettings>(PATTERN_DEFAULTS);
+  const patternEngineRef = useRef<PatternEngine | null>(null);
+  if (patternEngineRef.current === null) patternEngineRef.current = new PatternEngine();
+  const patternEngine = patternEngineRef.current;
+  // お手本の欄に出す案内 (「入力で開始」)。描画ループから読むので ref にも持つ
+  const patternPromptRef = useRef("");
   const sustainSettingsRef = useRef<SustainSettings>(SUSTAIN_DEFAULTS);
   // 今のモードの目標回数 (Constant / Sustain で回数を選んでいるときだけ。∞ や他のモードは null)。
   // グラフの目印用に描画ループから読むので、描画のたびに最新値を入れる
@@ -1587,6 +1598,7 @@ export default function App() {
         setFreeTargetDiv(savedTarget);
         freeTargetDivRef.current = savedTarget;
         // 旧 config.json には sustain が無いので、その場合は既定値になる
+        setPatternSettings(normalizePatternSettings(config.modes.pattern));
         const ss = normalizeSustainSettings(config.modes.sustain);
         setSustainSettings(ss);
         sustainSettingsRef.current = ss;
@@ -1713,6 +1725,11 @@ export default function App() {
     updateConfig("modes", {
       sustain: { limitBy: s.limitBy, noteDivision: s.noteDiv, limitMs: s.limitMs, targetCount: s.targetCount },
     });
+  }, [updateConfig]);
+
+  const handlePatternSettingsChange = useCallback((s: PatternSettings) => {
+    setPatternSettings(s);
+    updateConfig("modes", { pattern: s });
   }, [updateConfig]);
 
   const onScratchReset =useCallback((cb: (finalCount: number, firstDir: number) => void) => {
@@ -2379,6 +2396,12 @@ export default function App() {
         const activeLane = (challengeStateRef.current === "running" || challengeStateRef.current === "done")
           ? (challengeInputTypeRef.current === "key" ? challengeKeyLabelRef.current : challengeInputTypeRef.current === "scr" ? "SCR" : null)
           : null;
+        const patternOn = appModeRef.current === "pattern";
+        if (patternOn) {
+          patternEngine.tick(nowMs);
+          ctxRef.current.save();
+          ctxRef.current.translate(0, PATTERN_BAND_H);
+        }
         drawTimeline(ctxRef.current, channelsRef.current, viewNowMs, nowMs, pb.mode === "live",
           canvasRef.current.width, gridModeRef.current, bpmRef.current,
           scrSessionsRef.current, orderedLanes,
@@ -2388,6 +2411,15 @@ export default function App() {
             const mt = hi !== null ? intervalHistoryRef.current[hi]?.t : undefined;
             return mt !== undefined ? { laneId: graphLaneRef.current, t: mt } : null;
           })());
+        if (patternOn) {
+          ctxRef.current.restore();
+          ctxRef.current.save();
+          ctxRef.current.beginPath();
+          ctxRef.current.rect(0, 0, canvasRef.current.width, PATTERN_BAND_H);
+          ctxRef.current.clip();
+          drawPatternGuide(ctxRef.current, patternEngine, orderedLanes, canvasRef.current.width, nowMs, patternPromptRef.current);
+          ctxRef.current.restore();
+        }
       }
       if (chartCtxRef.current && chartCanvasRef.current) {
         const cs = challengeStateRef.current;
@@ -2627,6 +2659,8 @@ export default function App() {
       }}
     />
   );
+
+  patternPromptRef.current = t("promptStart");
 
   // お手本のクラップの切り替え。今のモードの目標の間隔で鳴らし、入力が始まったら止める。
   // モードの目標に付く設定なので、鳴るモード (Free / Constant / Sustain) のカードの中に差し込む
@@ -2940,6 +2974,20 @@ export default function App() {
             settings={constantSettings}
             onSettingsChange={handleConstantSettingsChange}
             bpm={bpm}
+            t={t}
+          />
+        )}
+
+        {/* Patternモード */}
+        {appMode === "pattern" && (
+          <PatternMode
+            header={modeSelect}
+            onAnyInput={onAnyInput}
+            offAnyInput={offAnyInput}
+            engine={patternEngine}
+            settings={patternSettings}
+            onSettingsChange={handlePatternSettingsChange}
+            side={side}
             t={t}
           />
         )}

@@ -147,7 +147,7 @@ export interface SustainSettings {
 
 // ---- 設定型 ----------------------------------------------------------------
 
-export type AppMode = "free" | "challenge" | "drill" | "constant" | "sustain";
+export type AppMode = "free" | "challenge" | "drill" | "constant" | "sustain" | "pattern";
 
 export interface AppConfig {
   version: number;
@@ -212,6 +212,8 @@ export interface AppConfig {
       limitMs?: number;
       targetCount?: number | null; // null = ∞
     };
+    // 旧 config.json には無いので、読み込み側 (normalizePatternSettings) で既定値を補う
+    pattern?: Partial<import("./lib/pattern").PatternSettings>;
     drill: Record<string, never>;
   };
 }

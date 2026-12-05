@@ -1,0 +1,205 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { Card, CardContent } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Label } from "@/components/ui/label";
+import { Segmented } from "@/components/ui/segmented";
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from "@/components/ui/select";
+import { cn } from "@/lib/utils";
+import { emphasize } from "@/lib/emphasize";
+import type { TFn, TextKey } from "@/lib/i18n";
+import {
+  CLASSIC_IDS, PATTERN_CHORD_MAXES, PATTERN_KINDS, PATTERN_SIGHT_COUNTS, PATTERN_STREAM_COUNTS,
+  PATTERN_VISIBLES, patternTotal,
+  type ClassicId, type PatternEngine, type PatternKind, type PatternSettings,
+} from "@/lib/pattern";
+
+// Pattern モード: お手本の譜面 (レーンの見出しの上に固定で表示) を、下の段から順に入力する。
+// 進行と判定は PatternEngine (lib/pattern.ts)、お手本の描画は App の描画ループ (lib/patternDraw.ts) が行い、
+// このカードは設定と結果の表示だけを受け持つ。Start ボタンは無く、最初の入力で始まる。
+
+interface PatternModeProps {
+  // 任意レーンのカウント済み入力ごとに発火 (鍵盤は押した瞬間、スクラッチは 1 回の入力ごと)
+  onAnyInput: (cb: (laneId: string, nowJs: number) => void) => void;
+  offAnyInput: (cb: (laneId: string, nowJs: number) => void) => void;
+  // 進行を持つエンジン。描画ループからも参照するので App が持つ
+  engine: PatternEngine;
+  settings: PatternSettings;
+  onSettingsChange: (settings: PatternSettings) => void;
+  side: "1P" | "2P";
+  t: TFn;
+  // カードの一番上に置く要素 (モード選択)
+  header?: ReactNode;
+}
+
+const KIND_LABELS: Record<PatternKind, TextKey> = {
+  sight: "patKindSight", scratch: "patKindScratch", chord: "patKindChord", classic: "patKindClassic",
+};
+const CLASSIC_LABELS: Record<ClassicId, TextKey> = {
+  stairs: "patStairs", double: "patDouble", cross: "patCross", spiral: "patSpiral", c4756: "pat4756",
+};
+
+const fmt = (ms: number | null) => ms === null ? "—" : `${Math.round(ms)}ms`;
+
+export default function PatternMode({
+  onAnyInput, offAnyInput, engine, settings, onSettingsChange, side, t, header,
+}: PatternModeProps) {
+  // エンジンの状態が変わるたびに描き直す
+  const [, setVersion] = useState(0);
+  useEffect(() => {
+    engine.onChange = () => setVersion(v => v + 1);
+    return () => { engine.onChange = () => {}; };
+  }, [engine]);
+
+  // 設定や 1P / 2P を変えたら、最初 (入力待ち) に戻す
+  useEffect(() => { engine.configure(settings, side); }, [engine, settings, side]);
+
+  useEffect(() => {
+    const cb = (laneId: string, nowJs: number) => engine.onInput(laneId, nowJs);
+    onAnyInput(cb);
+    return () => offAnyInput(cb);
+  }, [engine, onAnyInput, offAnyInput]);
+
+  const { phase, armed, result } = engine;
+  const locked = phase === "countdown" || phase === "running";
+  const total = patternTotal(settings);
+  const shown = phase === "ready" ? 0 : engine.index;
+  const stream = settings.kind !== "sight";
+  const set = (patch: Partial<PatternSettings>) => onSettingsChange({ ...settings, ...patch });
+
+  const row = (label: string, control: ReactNode) => (
+    <div className="h-7 flex items-center justify-between gap-2">
+      <span className="text-xs text-muted-foreground shrink-0">{label}</span>
+      {control}
+    </div>
+  );
+  const smallSelect = <T extends string | number>(
+    value: T, options: ReadonlyArray<T>, label: (v: T) => string, onChange: (v: T) => void, width = "w-[84px]",
+  ) => (
+    <Select
+      value={String(value)}
+      disabled={locked}
+      onValueChange={(v) => { const o = options.find(x => String(x) === v); if (o !== undefined) onChange(o); }}
+    >
+      <SelectTrigger className={cn("h-7 text-xs", width)}><SelectValue /></SelectTrigger>
+      <SelectContent>
+        {options.map(o => <SelectItem key={String(o)} value={String(o)} className="text-xs">{label(o)}</SelectItem>)}
+      </SelectContent>
+    </Select>
+  );
+
+  const goal = settings.kind === "sight"
+    ? t("patGoalSight", { n: total })
+    : settings.kind === "scratch"
+    ? t("patGoalScratch", { keys: side === "1P" ? "1-3" : "5-7", n: total })
+    : settings.kind === "chord"
+    ? t("patGoalChord", { n: total })
+    : t("patGoalClassic", { name: t(CLASSIC_LABELS[settings.classic]), n: total });
+
+  // 結果の詳細 (最大 3 行)。認識の練習は「出てから押すまで」、ほかは「1 段あたり」を主に見る
+  const details: [string, string][] = [];
+  if (result) {
+    if (settings.kind === "sight") {
+      details.push([t("patFirst"), fmt(result.firstMs)], [t("patTotal"), fmt(result.totalMs)]);
+    } else {
+      details.push([t("patPerRow"), fmt(result.avgRowMs)], [t("patMiss"), String(result.misses)]);
+      if (result.avgSkewMs !== null) details.push([t("patSkew"), fmt(result.avgSkewMs)]);
+    }
+  }
+
+  return (
+    <Card className="h-fit shrink-0 w-[170px]">
+      {header}
+      <CardContent className="px-3 py-3 flex flex-col gap-2">
+        {/* 種類 */}
+        {row(t("patKind"), smallSelect(settings.kind, PATTERN_KINDS, k => t(KIND_LABELS[k]), kind => set({ kind }), "w-[96px]"))}
+
+        {/* 種類ごとの設定。行数は種類で変わるので、一番多い種類 (4 行) の高さで固定する */}
+        <div className="h-[124px] flex flex-col gap-1">
+          {settings.kind === "sight" && row(t("patNotes"), (
+            <Segmented
+              options={PATTERN_SIGHT_COUNTS} value={settings.sightCount} disabled={locked}
+              onChange={(sightCount) => set({ sightCount })} className="w-[84px]"
+            />
+          ))}
+          {settings.kind === "chord" && row(t("patChordMax"), (
+            <Segmented
+              options={PATTERN_CHORD_MAXES} value={settings.chordMax} disabled={locked}
+              onChange={(chordMax) => set({ chordMax })} className="w-[84px]"
+            />
+          ))}
+          {settings.kind === "classic" && row(t("patShape"),
+            smallSelect(settings.classic, CLASSIC_IDS, c => t(CLASSIC_LABELS[c]), classic => set({ classic }), "w-[100px]"))}
+          {(settings.kind === "sight" || settings.kind === "chord") && (
+            <div className="h-7 flex items-center gap-2">
+              <Checkbox
+                id="pattern-scr" checked={settings.includeScr} disabled={locked}
+                onCheckedChange={(c) => set({ includeScr: !!c })}
+              />
+              <Label htmlFor="pattern-scr" className="text-xs cursor-pointer">{t("patScr")}</Label>
+            </div>
+          )}
+          {stream && row(t("patRows"),
+            smallSelect(settings.streamCount, PATTERN_STREAM_COUNTS, n => String(n), streamCount => set({ streamCount })))}
+          {stream && row(t("patVisible"), (
+            <Segmented
+              options={PATTERN_VISIBLES} value={settings.visible} disabled={locked}
+              onChange={(visible) => set({ visible })} className="w-[84px]"
+            />
+          ))}
+        </div>
+
+        {/* 目的: 今の設定で何をすればよいか */}
+        <div className="whitespace-pre-line text-xs leading-relaxed rounded-md bg-muted px-2 py-1.5 text-zinc-300 min-h-[52px]">
+          {emphasize(goal)}
+        </div>
+
+        {/* 進捗 */}
+        <div className="border-t border-border pt-2">
+          <div className={cn(
+            "text-3xl font-bold tabular-nums text-center leading-tight",
+            locked || shown > 0 ? "text-foreground" : "text-zinc-700",
+          )}>
+            {shown > 0 ? shown : "—"}
+            <span className="text-sm font-normal text-muted-foreground"> / {total}</span>
+          </div>
+          <div className="h-1 mt-1.5 rounded-full bg-muted overflow-hidden">
+            <div className="h-full bg-primary" style={{ width: `${Math.min(100, (shown / total) * 100)}%` }} />
+          </div>
+        </div>
+
+        {/* 結果 + 次に何をすればよいか。高さは「判定 1 行 + 詳細 3 行 + 案内 1 行」ぶんで固定する */}
+        <div className="h-[112px] flex flex-col justify-center gap-1 text-xs">
+          {result && (
+            <div className={cn(
+              "text-base font-bold text-center",
+              result.verdict === "failed" ? "text-red-400" : "text-green-400",
+            )}>
+              {result.verdict === "clear" ? "CLEAR!" : result.verdict === "finish" ? "FINISH!" : "FAILED"}
+            </div>
+          )}
+          {/* 進行中のミスの数 (ミスで終わらない種類だけ) */}
+          {phase === "running" && stream && (
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">{t("patMiss")}</span>
+              <span className={cn("tabular-nums", engine.misses > 0 && "text-red-400")}>{engine.misses}</span>
+            </div>
+          )}
+          {details.map(([k, v]) => (
+            <div key={k} className="flex justify-between">
+              <span className="text-muted-foreground">{k}</span>
+              <span className="tabular-nums">{v}</span>
+            </div>
+          ))}
+          {phase === "ready" && <span className="animate-pulse text-center">{t("promptStart")}</span>}
+          {phase === "done" && (armed ? (
+            <span className="animate-pulse text-center">{t("promptRetry")}</span>
+          ) : (
+            <span className="text-muted-foreground text-center">{t("promptKeep")}</span>
+          ))}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
