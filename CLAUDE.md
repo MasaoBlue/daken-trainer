@@ -16,7 +16,7 @@
 
 beatmania IIDX のスクラッチ練習ツール。Windows 向けの Tauri 2 アプリ（Rust + React 19 + TypeScript + Tailwind v4 + shadcn/ui）。
 
-- 入力は Rust 側（`src-tauri/src/lib.rs`。キーボードは Raw Input、コントローラーは gilrs）で取得し、`input-event` イベントでフロントへ送る。
+- 入力は Rust 側（`src-tauri/src/lib.rs`。キーボードもコントローラーも Raw Input）で取得し、`input-event` イベントでフロントへ送る。入力の時刻は Rust 側で検知した時刻（イベントの `t`）を使う。
 - フロントのロジックはほぼ `src/App.tsx` に集まっている（入力判定、タイムラインとグラフの canvas 描画、Free / Challenge モード）。Constant モードだけ `src/components/ConstantMode.tsx` に分かれている。
 
 ## コマンド

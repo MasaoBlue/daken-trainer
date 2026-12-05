@@ -1775,6 +1775,30 @@ export default function App() {
     }));
   }, [saveRecords]);
 
+  // Rust 側の時計 (入力イベントの t) と画面側の時計 (起動からの ms) のずれ。
+  // 画面側の時刻 = t + このずれ。起動時に now_ms を何度か呼び、往復が一番短かった回の中間の時刻で見積もる。
+  // 見積もる前に入力が来たときは、その入力が届いた時刻で仮に決める (入力のたびに、大きすぎれば詰める)
+  const clockOffsetRef = useRef<number | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      let bestRtt = Infinity;
+      for (let i = 0; i < 8 && !cancelled; i++) {
+        const t0 = performance.now();
+        const rustNow = await invoke<number>("now_ms").catch(() => null);
+        const t1 = performance.now();
+        if (rustNow === null) return;
+        if (t1 - t0 < bestRtt) {
+          bestRtt = t1 - t0;
+          const offset = (t0 + t1) / 2 - startRef.current - rustNow;
+          // 入力から決めた値のほうが小さければ (= より正確なら) そちらを残す
+          if (clockOffsetRef.current === null || offset < clockOffsetRef.current) clockOffsetRef.current = offset;
+        }
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
   // チャンネル取得/作成
   const getOrCreateChannel = useRef((source: string, id: string, kind: "button" | "axis"): Channel => {
     const key = `${source}:${id}`;
@@ -1791,7 +1815,14 @@ export default function App() {
   useEffect(() => {
     const unlisten = listen<InputEvent>("input-event", (e) => {
       const ev = e.payload;
-      const nowJs = performance.now() - startRef.current;
+      // 入力の時刻は、Rust 側で入力を検知した時刻 (ev.t) を画面側の時計に直して使う。
+      // 画面に届いた時刻 (arrive) には Rust からの受け渡しの揺れが乗るので、間隔の計算には使わない。
+      // 届いた時刻より後にはなり得ないので、ずれの見積もりが大きすぎたらここで詰める
+      const arrive = performance.now() - startRef.current;
+      if (clockOffsetRef.current === null || ev.t + clockOffsetRef.current > arrive) {
+        clockOffsetRef.current = arrive - ev.t;
+      }
+      const nowJs = ev.t + clockOffsetRef.current;
 
       if (assigningRef.current !== null) {
         // 入力はウィンドウにフォーカスが無くても届くので、割り当てはフォーカスがある間だけ受け付ける
