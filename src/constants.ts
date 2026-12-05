@@ -122,7 +122,9 @@ export const CHART_MAX_MS_DEFAULT = 500;
 // ---- レーン定義 -----------------------------------------------------------
 
 export const LANE_DEFS: LaneDef[] = [
-  { id: "SCR",  label: "Scratch", w: 90,  noteColor: "#4f8", axisColorPos: "#fa4", axisColorNeg: "#4f8" },
+  // スクラッチの色: 押し = 赤オレンジ (#f83800。ゲーム内のスクラッチの色に合わせる) / 引き = 水色 (#2cc8f0。
+  // 押しと色相も明るさも離れていて、グラフの小さい点でも見分けられる)。1P では Neg が押し、Pos が引き
+  { id: "SCR",  label: "Scratch", w: 90,  noteColor: "#f83800", axisColorPos: "#2cc8f0", axisColorNeg: "#f83800" },
   { id: "KEY1", label: "1",   w: 52,  noteColor: "#eee" },
   { id: "KEY2", label: "2",   w: 40,  noteColor: "#48f" },
   { id: "KEY3", label: "3",   w: 52,  noteColor: "#eee" },

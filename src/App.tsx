@@ -138,20 +138,27 @@ function drawTimeline(
       ctx.restore();
     }
 
-    // 集計対象レーンの太線インジケータ
-    if (activeLaneId && lane.id === activeLaneId) {
-      ctx.fillStyle = "#0cf";
-      ctx.fillRect(x, 0, lane.w, 3);
+    const pad = Math.max(2, Math.floor(lane.w * 0.06));
+    const TICK_H = 5;
+    // 集計対象のレーン: 色は使わず、レーン名の欄を白地に黒文字で反転し、レーンの背景を少し明るくする
+    // (色はノーツと目標・判定だけに使う)。反転はレーン名の部分だけで、下の色帯の手前で止める
+    // (色帯まで白くすると、白鍵の色帯が見えなくなる)
+    const isActiveLane = activeLaneId !== null && lane.id === activeLaneId;
+    if (isActiveLane) {
+      ctx.fillStyle = "#e8e8e8";
+      ctx.fillRect(x, 0, lane.w, HEADER_H - TICK_H - 4);
+      ctx.fillStyle = "#fff";
+      ctx.globalAlpha = 0.08;
+      ctx.fillRect(x, HEADER_H, lane.w, CANVAS_H - HEADER_H);
+      ctx.globalAlpha = 1.0;
     }
 
     ctx.strokeStyle = "#333"; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(x + lane.w, HEADER_H); ctx.lineTo(x + lane.w, CANVAS_H); ctx.stroke();
     ctx.textAlign = "center";
-    ctx.fillStyle = "#ccc"; ctx.font = "bold 11px monospace";
+    ctx.fillStyle = isActiveLane ? "#111" : "#ccc"; ctx.font = "bold 11px monospace";
     ctx.fillText(lane.label, x + lane.w / 2, HEADER_H - 11);
     ctx.textAlign = "left";
-    const pad = Math.max(2, Math.floor(lane.w * 0.06));
-    const TICK_H = 5;
     // レーン名の下の色帯: そのレーンのノーツの色を示す (幅と高さはノーツの下端の帯と同じ)。
     // 入力していない間は薄く、入力中はノーツと同じ濃さにする。
     // スクラッチは左右に分け、左半分が ↶ (dir < 0)、右半分が ↷ (dir > 0) の色。
@@ -311,7 +318,8 @@ function drawTimeline(
       }
       const scrRight = laneDefs[laneDefs.length - 1].id === "SCR";
       const lx = scrRight ? scrX + (scrLane?.w ?? 0) - 4 : scrX + 1;
-      ctx.fillStyle = "#0cf";
+      // 計測している時間の範囲。Constant の目標の線と同じ黄 (「測っている対象」の色)
+      ctx.fillStyle = "#ff3";
       ctx.globalAlpha = 0.9;
       ctx.fillRect(lx, clampTop, 3, clampBottom - clampTop);
       ctx.globalAlpha = 1.0;
@@ -467,10 +475,10 @@ function drawYAxisLabels(
       drawYTick(y, color);
     };
     if (constantInfo && !constantInfo.limitOnly && !constantInfo.targetOnly && linMinMs > 0) {
-      // Constant モード (フォーカス表示): 上下限 (オレンジ) と目標 (黄) のみ、小数表示。
+      // Constant モード (フォーカス表示): 下限 (青) / 上限 (赤) と目標 (黄) のみ、小数表示。
       // 0ms からの表示のときは 3 つの数字が重なるので、下の通常の目盛り + 目標の数字だけにする
-      drawLabel(constantInfo.lowerMs, "#f64", true);
-      drawLabel(constantInfo.upperMs, "#f64", true);
+      drawLabel(constantInfo.lowerMs, ZONE_FAST_COLOR, true);
+      drawLabel(constantInfo.upperMs, ZONE_SLOW_COLOR, true);
       drawLabel(constantInfo.targetMs, "#ff3", true);
     } else {
       // 通常 linear: 適応的 tick、整数表示
@@ -487,10 +495,10 @@ function drawYAxisLabels(
         if (limitY !== null && Math.abs(msToY(ms) - limitY) < 12) continue;
         drawLabel(ms, TICK_COLOR, false);
       }
-      // Sustain モード: 上限 (オレンジ)。刻み指定で端数が出るときだけ小数表示
+      // Sustain モード: 上限 (赤)。刻み指定で端数が出るときだけ小数表示
       // Free の基準線は白 (目標ではなく物差しなので、色は使わない)
       if (constantInfo && guideInRange) {
-        drawLabel(constantInfo.targetMs, constantInfo.targetOnly ? "#e8e8e8" : constantInfo.limitOnly ? "#f64" : "#ff3", !Number.isInteger(constantInfo.targetMs));
+        drawLabel(constantInfo.targetMs, constantInfo.targetOnly ? "#e8e8e8" : constantInfo.limitOnly ? ZONE_SLOW_COLOR : "#ff3", !Number.isInteger(constantInfo.targetMs));
       }
     }
     // 平均の値 (薄くせずに出す)。間隔(ms) 表示のときだけ (刻み表示の軸は n分 なので ms は出さない)
@@ -570,6 +578,10 @@ function chartLayout(overflow: ChartOverflow, containerW: number, count: number,
   }
   return { canvasW: Math.max(containerW, CHART_PAD_L + count * CHART_BAR_W), barW: CHART_BAR_W };
 }
+
+// Constant / Sustain の許容範囲の外側の色。判定の SLOW / FAST の文字 (text-red-400 / text-blue-400) と同じ
+const ZONE_SLOW_COLOR = "#f87171";
+const ZONE_FAST_COLOR = "#60a5fa";
 
 function drawBarChart(
   ctx: CanvasRenderingContext2D,
@@ -690,9 +702,9 @@ function drawBarChart(
     }
   }
 
-  // Constant モード: 上限 / 目標 / 下限 の 3 本
+  // Constant / Sustain: 許容範囲の外を薄く塗り、境目に細い線を引く。目標は黄の線 (Constant のみ)
   if (constantInfo) {
-    const drawLine = (ms: number, color: string, dash: number[]) => {
+    const drawLine = (ms: number, color: string, dash: number[], width = 1.5) => {
       // 間隔(ms) 表示で縦軸の範囲外にあるときは、端に張り付かせず出さない
       if (scaleMode === "linear" && (ms < linMinMs || ms > linMaxMs)) return;
       const y = msToY(ms);
@@ -700,15 +712,27 @@ function drawBarChart(
       ctx.strokeStyle = color;
       // 平均の線を出している間は、Free の基準線と同じく薄くする
       ctx.globalAlpha = 0.8 * guideDim;
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = width;
       ctx.setLineDash(dash);
       ctx.beginPath(); ctx.moveTo(plotX, y); ctx.lineTo(w, y); ctx.stroke();
       ctx.globalAlpha = 1.0;
       ctx.setLineDash([]);
     };
+    // 許容範囲の外側。縦軸は下ほど間隔が長いので、上限より下が「遅すぎ」(赤)、下限より上が「速すぎ」(青)。
+    // 色は判定の SLOW / FAST の文字と同じ。範囲の中は塗らず、点と線を読みやすいままにする。
+    // 境目が縦軸の範囲外にあるときは、見えている側の全面を塗る (線は出さない)
+    const drawZone = (ms: number, slow: boolean) => {
+      const y = Math.min(PAD_T + plotH, Math.max(PAD_T, msToY(ms)));
+      ctx.fillStyle = slow ? ZONE_SLOW_COLOR : ZONE_FAST_COLOR;
+      ctx.globalAlpha = 0.16;
+      if (slow) ctx.fillRect(plotX, y, w - plotX, PAD_T + plotH - y);
+      else ctx.fillRect(plotX, PAD_T, w - plotX, y - PAD_T);
+      ctx.globalAlpha = 1.0;
+      drawLine(ms, slow ? ZONE_SLOW_COLOR : ZONE_FAST_COLOR, [], 1);
+    };
     if (constantInfo.limitOnly) {
-      // Sustain: 上限の 1 本だけ (Constant の許容ラインと同じ色)。バーがこの線に届いていれば成功
-      drawLine(constantInfo.targetMs, "#f64", [6, 4]);
+      // Sustain: 上限より遅い側だけ。点がこの範囲に入らなければ成功
+      drawZone(constantInfo.targetMs, true);
     } else if (constantInfo.targetOnly) {
       // Free: 基準線の 1 本だけ。目標ではなく物差しなので、色は使わず白の細い実線にする
       // (点線の目盛りや、入力のグレーの太線とは、明るさと線種で見分ける)。
@@ -724,9 +748,9 @@ function drawBarChart(
         ctx.globalAlpha = 1.0;
       }
     } else {
-      // 上下限: オレンジ点線
-      drawLine(constantInfo.lowerMs, "#f64", [6, 4]);
-      drawLine(constantInfo.upperMs, "#f64", [6, 4]);
+      // 下限より速い側 (青) と、上限より遅い側 (赤)
+      drawZone(constantInfo.lowerMs, false);
+      drawZone(constantInfo.upperMs, true);
       // 目標: 黄色実線 (一目で目立つように)
       drawLine(constantInfo.targetMs, "#ff3", []);
     }
@@ -920,7 +944,7 @@ function drawBarChart(
       const x1 = plotX + si * barW;
       const x2 = plotX + (ei - 1) * barW + barW;
       const ly = PAD_T + plotH - 1;
-      ctx.fillStyle = "#0cf";
+      ctx.fillStyle = "#ff3"; // タイムラインの時間範囲の線と同じ黄
       ctx.globalAlpha = 0.9;
       ctx.fillRect(x1, ly, x2 - x1, 2);
       ctx.globalAlpha = 1.0;
@@ -2349,7 +2373,7 @@ export default function App() {
             {/* タイマー表示 */}
             <div className={`font-mono text-3xl font-bold tabular-nums text-center w-full ${
               challengeState === "running"
-                ? (challengeInputType === "key" ? "text-cyan-400" : "text-orange-400")
+                ? "text-foreground"
                 : challengeState === "ready" ? "text-zinc-500"
                 : challengeState === "done" ? "text-zinc-500"
                 : "text-zinc-700"
@@ -2369,10 +2393,8 @@ export default function App() {
                 {t(challengeInputType === "key" ? "presses" : "scratches")}
               </span>
               <div className={`font-mono text-3xl font-bold tabular-nums ${
-                challengeState === "running"
-                  ? (challengeInputType === "key" ? "text-cyan-300" : "text-yellow-300")
-                  : challengeState === "done"
-                  ? (challengeInputType === "key" ? "text-cyan-300" : "text-yellow-300")
+                challengeState === "running" || challengeState === "done"
+                  ? "text-foreground"
                   : "text-zinc-700"
               }`}>
                 {challengeState === "running"
@@ -2967,7 +2989,7 @@ export default function App() {
                     {chartTooltip.entry.ms === 0 ? t("chartStart") : `${fmtMs(chartTooltip.entry.ms)}ms`}
                   </span>
                   {bpm > 0 && chartTooltip.entry.ms !== 0 && (
-                    <span className="ml-2 text-cyan-300">
+                    <span className="ml-2 text-muted-foreground">
                       {t("noteApprox", { d: nearestNoteDiv(chartTooltip.entry.ms, bpm) })}
                     </span>
                   )}

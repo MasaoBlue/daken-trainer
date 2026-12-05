@@ -299,7 +299,7 @@ export default function SustainMode({
         <div className="border-t border-border pt-2">
           <div className={cn(
             "text-3xl font-bold tabular-nums text-center leading-tight",
-            locked ? "text-yellow-300" : shown > 0 ? "text-foreground" : "text-zinc-700",
+            locked || shown > 0 ? "text-foreground" : "text-zinc-700",
           )}>
             {shown > 0 ? shown : "—"}
             {!endless && <span className="text-sm font-normal text-muted-foreground"> / {settings.targetCount}</span>}
