@@ -1,0 +1,61 @@
+name: PR Build
+
+# main 向けの PR に push があるたびにビルドし、実行ファイルを artifact として載せる。
+# リリースもタグも作らない (確認用のビルドを渡すためのもの)。
+# ダウンロードは、この実行結果のページの下にある Artifacts から (GitHub へのログインが必要)。
+
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+# 同じ PR に続けて push したときは、古いほうのビルドを止める
+concurrency:
+  group: pr-build-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get version from package.json
+        id: version
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install frontend dependencies
+        run: pnpm install
+
+      - name: Build Tauri app
+        run: pnpm tauri build --no-bundle
+
+      - name: Upload build
+        uses: actions/upload-artifact@v4
+        with:
+          name: daken-trainer_${{ steps.version.outputs.version }}_pr${{ github.event.pull_request.number }}_x64
+          path: src-tauri/target/release/daken-trainer.exe
+          if-no-files-found: error
