@@ -76,7 +76,7 @@ const ja = {
   gridSub: "補助線",
   clap: "クラップ音",
   // 今のモードの目標の間隔でクラップ音を鳴らす (入力が始まったら止まる)
-  guideClap: "お手本の音",
+  guideClap: "ガイド音",
   metronome: "メトロノーム",
   volume: "音量",
   maxGap: "最大間隔",
