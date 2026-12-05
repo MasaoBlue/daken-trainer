@@ -23,11 +23,23 @@ export const CONSTANT_LEVELS = [
   { id: "HARD", ratio: 0.10 },
 ] as const;
 
-export const CONSTANT_DEFAULTS: ConstantSettings = { noteDiv: 16, thresholdRatio: 0.20, targetCount: 10 };
+export const CONSTANT_TOLERANCE_BYS = ["ratio", "ms"] as const;
+export const CONSTANT_TOLERANCE_MS_MIN = 1;
+export const CONSTANT_TOLERANCE_MS_MAX = 100;
+
+export const CONSTANT_DEFAULTS: ConstantSettings = { noteDiv: 16, thresholdRatio: 0.20, toleranceBy: "ratio", toleranceMs: 10, targetCount: 10 };
+
+// 今の設定での許容誤差を、目標間隔に対する割合で返す (判定とグラフはこの値を使う)。
+// ms 指定のときは BPM と刻みから決まる目標間隔で割る
+export function resolveConstantRatio(s: ConstantSettings, bpm: number): number {
+  if (s.toleranceBy !== "ms" || bpm <= 0) return s.thresholdRatio;
+  return s.toleranceMs / (60000 / bpm / (s.noteDiv / 4));
+}
 
 // config.json の値を現在の選択肢に丸める (旧バージョンの 0.40 / 0.50 などを吸収)
 export function normalizeConstantSettings(raw: {
   thresholdRatio?: number; noteDivision?: number; targetCount?: number | null;
+  toleranceBy?: string; toleranceMs?: number;
 } | undefined): ConstantSettings {
   const ratio = raw?.thresholdRatio;
   const level = typeof ratio === "number"
@@ -38,6 +50,10 @@ export function normalizeConstantSettings(raw: {
   return {
     noteDiv: noteDiv ?? CONSTANT_DEFAULTS.noteDiv,
     thresholdRatio: level?.ratio ?? CONSTANT_DEFAULTS.thresholdRatio,
+    toleranceBy: CONSTANT_TOLERANCE_BYS.find(b => b === raw?.toleranceBy) ?? CONSTANT_DEFAULTS.toleranceBy,
+    toleranceMs: typeof raw?.toleranceMs === "number" && isFinite(raw.toleranceMs)
+      ? Math.min(CONSTANT_TOLERANCE_MS_MAX, Math.max(CONSTANT_TOLERANCE_MS_MIN, Math.round(raw.toleranceMs)))
+      : CONSTANT_DEFAULTS.toleranceMs,
     targetCount: normalizeTargetCount(raw?.targetCount, CONSTANT_DEFAULTS.targetCount),
   };
 }

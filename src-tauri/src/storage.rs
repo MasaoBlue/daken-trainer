@@ -46,13 +46,14 @@ pub fn default_config() -> Value {
         },
         "scratch": {
             "clapOn": true,
+            "guideClapOn": false,
             "resetMs": 500
         },
         "modes": {
             "current": "free",
             "free": { "targetNoteDiv": null },
             "challenge": {},
-            "constant": { "thresholdRatio": 0.20, "noteDivision": 16, "targetCount": 10 },
+            "constant": { "thresholdRatio": 0.20, "toleranceBy": "ratio", "toleranceMs": 10, "noteDivision": 16, "targetCount": 10 },
             "sustain": { "limitBy": "ms", "noteDivision": 16, "limitMs": 150, "targetCount": null },
             "drill": {}
         }

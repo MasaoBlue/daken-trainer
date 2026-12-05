@@ -26,7 +26,7 @@ import {
   CANVAS_H, HEADER_H, AXIS_TIMEOUT, SCR_INPUT_DEDUP_MS, SCR_RESET_MS,
   CHART_BAR_W, CHART_W, CHART_H, CHART_PAD_L, GREEN_NUM_DEFAULT,
   LANE_DEFS, KEY_DEFS, laneAccentColor, lanesForSide,
-  FREE_TARGET_DIVS, SUSTAIN_DEFAULTS, normalizeSustainSettings, resolveSustainLimitMs, roundMs, fmtMs,
+  FREE_TARGET_DIVS, SUSTAIN_DEFAULTS, normalizeSustainSettings, resolveSustainLimitMs, resolveConstantRatio, roundMs, fmtMs,
   CONSTANT_DEFAULTS, normalizeConstantSettings, CHALLENGE_DURATIONS, CHALLENGE_DURATION_DEFAULT,
   CHART_MAX_MS_OPTIONS, CHART_MAX_MS_DEFAULT,
 } from "./constants";
@@ -444,7 +444,8 @@ function computeConstantInfo(
   const targetMs = 60000 / bpm / (constantNoteDiv / 4);
   return {
     targetMs,
-    lowerMs: targetMs * (1 - thresholdRatio),
+    // 許容誤差を ms で大きく指定すると下限が 0 を下回るので、0 で止める (速すぎの判定は実質なくなる)
+    lowerMs: Math.max(0, targetMs * (1 - thresholdRatio)),
     upperMs: targetMs * (1 + thresholdRatio),
     goalCount,
   };
@@ -469,7 +470,8 @@ function computeLinRange(
     return { minMs: 0, maxMs: Math.max(20, Math.ceil(constantInfo.targetMs * 1.5 / 10) * 10) };
   }
   if (constantInfo !== null && !constantInfo.targetOnly) {
-    const halfThresholdMs = constantInfo.targetMs - constantInfo.lowerMs; // = target * ratio
+    // 許容幅は上限側で測る (下限は 0 で止めていることがある)
+    const halfThresholdMs = constantInfo.upperMs - constantInfo.targetMs; // = target * ratio
     const halfRange = halfThresholdMs * 1.3; // ±30% の余白を持たせて threshold ラインの外側も見える
     return {
       minMs: Math.max(1, Math.round(constantInfo.targetMs - halfRange)),
@@ -541,8 +543,9 @@ function drawYAxisLabels(
     if (constantInfo && !constantInfo.limitOnly && !constantInfo.targetOnly && linMinMs > 0) {
       // Constant モード (フォーカス表示): 下限 (青) / 上限 (赤) と目標 (黄) のみ、小数表示。
       // 0ms からの表示のときは 3 本の線が近いので、下で数字の位置をずらして出す
-      drawLabel(constantInfo.lowerMs, ZONE_FAST_COLOR, true);
-      drawLabel(constantInfo.upperMs, ZONE_SLOW_COLOR, true);
+      // 縦軸の範囲の外にある線の数字は出さない (端に張り付いた位置に、範囲外の値が出てしまうため)
+      if (constantInfo.lowerMs >= linMinMs) drawLabel(constantInfo.lowerMs, ZONE_FAST_COLOR, true);
+      if (constantInfo.upperMs <= linMaxMs) drawLabel(constantInfo.upperMs, ZONE_SLOW_COLOR, true);
       drawLabel(constantInfo.targetMs, "#ff3", true);
     } else {
       // 通常 linear: 適応的 tick、整数表示
@@ -565,7 +568,7 @@ function drawYAxisLabels(
           { ms: constantInfo.lowerMs, color: ZONE_FAST_COLOR },
           { ms: constantInfo.targetMs, color: "#ff3" },
           { ms: constantInfo.upperMs, color: ZONE_SLOW_COLOR },
-        ].filter(it => inRange(it.ms));
+        ].filter(it => inRange(it.ms) && it.ms > 0); // 下限が 0 (許容誤差が目標以上) のときは下限の数字を出さない
         for (const it of items) zoneLabels.push({ ...it, y: msToY(it.ms) });
         // 目標 (範囲内に無ければ先頭) を基準に、上下へ順に離していく
         const c = Math.max(0, zoneLabels.findIndex(l => l.color === "#ff3"));
@@ -678,6 +681,10 @@ function chartLayout(overflow: ChartOverflow, containerW: number, count: number,
 }
 
 // Constant / Sustain の許容範囲の外側の色。判定の SLOW / FAST の文字 (text-red-400 / text-blue-400) と同じ
+// お手本のクラップ: 何回鳴らしたら間をあけるかと、あける時間の下限 (ms)
+const GUIDE_CLAP_COUNT = 5;
+const GUIDE_CLAP_REST_MIN_MS = 1000;
+
 // 縦軸の上限「自動」の範囲と刻み (ms)
 const CHART_AUTO_MIN_MS = 200;
 const CHART_AUTO_MAX_MS = 500;
@@ -1140,6 +1147,12 @@ export default function App() {
   // クラップ音 (発火タイミングは handleScrInput の入力判定 1 箇所に集約)
   const [clapOn, setClapOn] = useState(true);
   const clapOnRef = useRef(true);
+  // お手本のクラップ: 今のモードの目標の間隔 (BPM × 刻み) でクラップ音を鳴らし、入力が始まったら止める。
+  // 鳴らす間隔は描画ループで毎回決める。next = 次に鳴らす時刻 (止めている間は null) /
+  // count = 今のひとまとまりで鳴らした回数 (GUIDE_CLAP_COUNT 回鳴らしたら間をあける)
+  const [guideClapOn, setGuideClapOn] = useState(false);
+  const guideClapOnRef = useRef(false);
+  const guideClapRef = useRef<{ next: number | null; interval: number; count: number }>({ next: null, interval: 0, count: 0 });
 
   // メトロノーム
   const [metroOn, setMetroOn] = useState(false);
@@ -1293,7 +1306,8 @@ export default function App() {
   // 描画ループ (Y軸 range・許容ライン) からも参照するので、音符と許容比率は ref にも持つ。
   const [constantSettings, setConstantSettings] = useState<ConstantSettings>(CONSTANT_DEFAULTS);
   const constantNoteDivRef = useRef<ConstantNoteDiv>(CONSTANT_DEFAULTS.noteDiv);
-  const constantThresholdRatioRef = useRef<number>(CONSTANT_DEFAULTS.thresholdRatio);
+  // 許容誤差は ms 指定だと BPM でも変わるので、設定ごと ref に持ち、使うときに割合に直す (resolveConstantRatio)
+  const constantSettingsRef = useRef<ConstantSettings>(CONSTANT_DEFAULTS);
   // Sustain モードの設定 (間隔の上限 / 目標枚数)。ref は描画ループから読む用
   const [sustainSettings, setSustainSettings] = useState<SustainSettings>(SUSTAIN_DEFAULTS);
   const sustainSettingsRef = useRef<SustainSettings>(SUSTAIN_DEFAULTS);
@@ -1507,6 +1521,11 @@ export default function App() {
         setSide(config.display.side);
         clapOnRef.current = config.scratch.clapOn;
         setClapOn(config.scratch.clapOn);
+        // 既存の設定ファイルには無い項目。未設定なら鳴らさない
+        if (config.scratch.guideClapOn === true) {
+          guideClapOnRef.current = true;
+          setGuideClapOn(true);
+        }
         setPhoenixWan(config.input.phoenixWan);
         invoke("set_phoenix_wan_mode", { enabled: config.input.phoenixWan }).catch(console.error);
         // 既存の設定ファイルには無い項目。未設定なら移動平均
@@ -1540,7 +1559,7 @@ export default function App() {
         const cs = normalizeConstantSettings(config.modes.constant);
         setConstantSettings(cs);
         constantNoteDivRef.current = cs.noteDiv;
-        constantThresholdRatioRef.current = cs.thresholdRatio;
+        constantSettingsRef.current = cs;
         // 旧 config.json には free が無いので、その場合は目標線なし
         const savedTarget = FREE_TARGET_DIVS.find(d => d === config.modes.free?.targetNoteDiv) ?? null;
         setFreeTargetDiv(savedTarget);
@@ -1647,7 +1666,7 @@ export default function App() {
   // scale / bpm / appMode / Constant 設定 が変わったら Y軸ラベル overlay を再描画
   useEffect(() => {
     if (axisCtxRef.current) {
-      const ci = computeConstantInfo(appMode, bpm, constantSettings.noteDiv, constantSettings.thresholdRatio, resolveSustainLimitMs(sustainSettings, bpm), null, freeTargetDiv);
+      const ci = computeConstantInfo(appMode, bpm, constantSettings.noteDiv, resolveConstantRatio(constantSettings, bpm), resolveSustainLimitMs(sustainSettings, bpm), null, freeTargetDiv);
       const linRange = computeLinRange(ci, effectiveChartMax(), chartFocus);
       drawYAxisLabels(axisCtxRef.current, CHART_H, bpm, chartScale, linRange, ci, null);
       // 平均の線を出している最中なら、描画ループが次のフレームで数字を描き直す
@@ -1659,9 +1678,9 @@ export default function App() {
   const handleConstantSettingsChange = useCallback((s: ConstantSettings) => {
     setConstantSettings(s);
     constantNoteDivRef.current = s.noteDiv;
-    constantThresholdRatioRef.current = s.thresholdRatio;
+    constantSettingsRef.current = s;
     updateConfig("modes", {
-      constant: { thresholdRatio: s.thresholdRatio, noteDivision: s.noteDiv, targetCount: s.targetCount },
+      constant: { thresholdRatio: s.thresholdRatio, toleranceBy: s.toleranceBy, toleranceMs: s.toleranceMs, noteDivision: s.noteDiv, targetCount: s.targetCount },
     });
   }, [updateConfig]);
 
@@ -2097,7 +2116,7 @@ export default function App() {
     if (axisCanvasRef.current) {
       axisCtxRef.current = axisCanvasRef.current.getContext("2d");
       if (axisCtxRef.current) {
-        const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current, resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current), goalCountRef.current, freeTargetDivRef.current);
+        const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, resolveConstantRatio(constantSettingsRef.current, bpmRef.current), resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current), goalCountRef.current, freeTargetDivRef.current);
         const linRange = computeLinRange(ci, effectiveChartMax(), chartFocusRef.current);
         drawYAxisLabels(axisCtxRef.current, CHART_H, bpmRef.current, chartScaleRef.current, linRange, ci, null);
         axisAvgKeyRef.current = "";
@@ -2125,7 +2144,7 @@ export default function App() {
               : cs === "done"
               ? { startIdx: challengeBarStartIdx.current, endIdx: challengeBarEndIdx.current }
               : null;
-            const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current, resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current), goalCountRef.current, freeTargetDivRef.current);
+            const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, resolveConstantRatio(constantSettingsRef.current, bpmRef.current), resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current), goalCountRef.current, freeTargetDivRef.current);
             const linRange = computeLinRange(ci, effectiveChartMax(), chartFocusRef.current);
             drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cbr, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW, sideRef.current, chartEmphasisDirRef.current, currentAvgLine(), chartHoverIdxRef.current, chartKeyFocusRef.current, chartLineRef.current === "trend", currentFailIdx());
           }
@@ -2193,6 +2212,41 @@ export default function App() {
         }
       }
       if (!metroOnRef.current) metroNextBeatRef.current = null;
+
+      // お手本のクラップ。間隔は今のモードの目安の線と同じ値
+      // (Constant = 目標 / Sustain = 最低速度 / Free = 基準線。Challenge と、基準線「なし」の Free は鳴らさない)。
+      // GUIDE_CLAP_COUNT 回鳴らしたら間をあけ、また鳴らす、を繰り返す。
+      // 入力が続いている間は止め、手を止めて連続が切れたら、そこから数え直して鳴らし始める
+      {
+        const g = guideClapRef.current;
+        const ci = guideClapOnRef.current
+          ? computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, resolveConstantRatio(constantSettingsRef.current, bpmRef.current), resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current), null, freeTargetDivRef.current)
+          : null;
+        const interval = ci !== null && ci.targetMs >= 30 ? ci.targetMs : null;
+        if (interval !== null && nowMs - lastInputEventRef.current > scrResetMsRef.current) {
+          if (g.next === null || g.interval !== interval) { g.next = nowMs + interval; g.interval = interval; g.count = 0; }
+          // 描画の 1 コマ (約 16ms) より細かく合わせるため、鳴らす時刻が近づいたらタイマーで予約する
+          if (g.next <= nowMs + 20) {
+            const lastInput = lastInputEventRef.current;
+            window.setTimeout(() => {
+              // 予約してから入力が来た / オプションを切った場合は鳴らさない
+              if (guideClapOnRef.current && lastInputEventRef.current === lastInput) invoke("play_clap").catch(() => {});
+            }, Math.max(0, g.next - nowMs));
+            g.count += 1;
+            if (g.count >= GUIDE_CLAP_COUNT) {
+              // ひとまとまり鳴らし終えた: 間をあける (鳴らした長さと同じだけ。速い刻みでも短すぎないよう下限あり)
+              g.count = 0;
+              g.next += Math.max(GUIDE_CLAP_REST_MIN_MS, interval * GUIDE_CLAP_COUNT);
+            } else {
+              g.next += interval;
+            }
+            // ウィンドウを隠していた間などで遅れたぶんは、まとめて鳴らさずに飛ばす
+            if (g.next < nowMs) { g.next = nowMs + interval; g.count = 0; }
+          }
+        } else {
+          g.next = null;
+        }
+      }
 
       axisLastRef.current.forEach((lastT, key) => {
         if (nowMs - lastT > AXIS_TIMEOUT) {
@@ -2300,7 +2354,7 @@ export default function App() {
             chartContainerRef.current.scrollLeft = chartContainerRef.current.scrollWidth;
           }
         }
-        const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, constantThresholdRatioRef.current, resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current), goalCountRef.current, freeTargetDivRef.current);
+        const ci = computeConstantInfo(appModeRef.current, bpmRef.current, constantNoteDivRef.current, resolveConstantRatio(constantSettingsRef.current, bpmRef.current), resolveSustainLimitMs(sustainSettingsRef.current, bpmRef.current), goalCountRef.current, freeTargetDivRef.current);
         const linRange = computeLinRange(ci, effectiveChartMax(), chartFocusRef.current);
         const avgLine = currentAvgLine();
         const hoverY = drawBarChart(chartCtxRef.current, intervalHistoryRef.current, bpmRef.current, cw, CHART_H, cBarRange, chartScaleRef.current, linRange, ci, graphLaneRef.current, barW, sideRef.current, chartEmphasisDirRef.current, avgLine, chartHoverIdxRef.current, chartKeyFocusRef.current, chartLineRef.current === "trend", currentFailIdx());
@@ -2521,6 +2575,26 @@ export default function App() {
     />
   );
 
+  // お手本のクラップの切り替え。今のモードの目標の間隔で鳴らし、入力が始まったら止める。
+  // モードの目標に付く設定なので、鳴るモード (Free / Constant / Sustain) のカードの中に差し込む
+  const guideClapToggle = (
+    <div className="flex items-center gap-2">
+      <Checkbox
+        id="guide-clap-on"
+        checked={guideClapOn}
+        onCheckedChange={(checked) => {
+          const on = !!checked;
+          setGuideClapOn(on); guideClapOnRef.current = on;
+          guideClapRef.current.next = null;
+          updateConfig("scratch", { guideClapOn: on });
+        }}
+      />
+      <Label htmlFor="guide-clap-on" className="text-xs cursor-pointer">
+        {t("guideClap")} {guideClapOn ? "ON" : "OFF"}
+      </Label>
+    </div>
+  );
+
   // キーコンフィグ操作
   const startAssigning = (target: string) => { assigningRef.current = target; setAssigningTarget(target); };
   const clearBinding = (target: string) => {
@@ -2634,6 +2708,7 @@ export default function App() {
                   {emphasize(t("freeRefDesc", { bpm, div: freeTargetDiv, ms: Math.round(60000 / bpm / (freeTargetDiv / 4) * 10) / 10 }))}
                 </p>
               )}
+              <div className="border-t border-border mt-2 pt-2">{guideClapToggle}</div>
             </CardContent>
           </Card>
         )}
@@ -2786,6 +2861,7 @@ export default function App() {
         {appMode === "constant" && (
           <ConstantMode
             header={modeSelect}
+            guide={guideClapToggle}
             onAnyInput={onAnyInput}
             offAnyInput={offAnyInput}
             onGraphLaneInterval={onGraphLaneInterval}
@@ -2807,6 +2883,7 @@ export default function App() {
         {appMode === "sustain" && (
           <SustainMode
             header={modeSelect}
+            guide={guideClapToggle}
             onAnyInput={onAnyInput}
             offAnyInput={offAnyInput}
             onGraphLaneInterval={onGraphLaneInterval}

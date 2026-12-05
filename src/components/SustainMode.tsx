@@ -42,6 +42,8 @@ interface SustainModeProps {
   t: TFn;
   // カードの一番上に置く要素 (モード選択)
   header?: ReactNode;
+  // 目的の文の下に置く要素 (お手本の音の切り替え)
+  guide?: ReactNode;
 }
 
 type EndReason = "clear" | "over" | "stopped";
@@ -80,6 +82,7 @@ export default function SustainMode({
   bpm,
   t,
   header,
+  guide,
 }: SustainModeProps) {
   // 入力コールバックは描画と無関係なタイミングで来るので、最新値は ref で持つ
   const [view, setView] = useState<View>(INITIAL_VIEW);
@@ -298,6 +301,8 @@ export default function SustainMode({
           <br />
           {endless ? t("goalEndless") : t("goalCount", { n: settings.targetCount ?? 0 })}
         </div>
+
+        {guide}
 
         {/* 進捗 */}
         <div className="border-t border-border pt-2">

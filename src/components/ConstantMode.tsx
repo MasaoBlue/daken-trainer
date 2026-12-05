@@ -4,7 +4,10 @@ import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import { emphasize } from "@/lib/emphasize";
 import { signedMs, type TFn } from "@/lib/i18n";
-import { CONSTANT_LEVELS, CONSTANT_NOTE_DIVS } from "../constants";
+import {
+  CONSTANT_LEVELS, CONSTANT_NOTE_DIVS, CONSTANT_TOLERANCE_BYS,
+  CONSTANT_TOLERANCE_MS_MIN, CONSTANT_TOLERANCE_MS_MAX, resolveConstantRatio,
+} from "../constants";
 import { TargetCountInput } from "./TargetCountInput";
 import { ShareOnX } from "./ShareOnX";
 import type { ConstantResult, ConstantSettings, ConstantState } from "../types";
@@ -39,6 +42,8 @@ interface ConstantModeProps {
   t: TFn;
   // カードの一番上に置く要素 (モード選択)
   header?: ReactNode;
+  // 目的の文の下に置く要素 (お手本の音の切り替え)
+  guide?: ReactNode;
 }
 
 type EndReason = "clear" | "deviation" | "stopped";
@@ -82,6 +87,7 @@ export default function ConstantMode({
   bpm,
   t,
   header,
+  guide,
 }: ConstantModeProps) {
   // 入力コールバックは描画と無関係なタイミングで来るので、最新値は ref で持つ
   const [view, setView] = useState<View>(INITIAL_VIEW);
@@ -108,7 +114,11 @@ export default function ConstantMode({
     update(INITIAL_VIEW);
     setScrResetMs(bpm > 0 ? Math.max(500, Math.round(targetMs() * 2.5)) : null);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings.noteDiv, settings.thresholdRatio, settings.targetCount, bpm]);
+  }, [settings.noteDiv, settings.thresholdRatio, settings.toleranceBy, settings.toleranceMs, settings.targetCount, bpm]);
+
+  // 許容誤差 (ms 指定) の入力欄。入力途中の文字列を持ち、範囲内の値になったら設定に反映する
+  const [tolText, setTolText] = useState(String(settings.toleranceMs));
+  useEffect(() => { setTolText(String(settings.toleranceMs)); }, [settings.toleranceMs]);
 
   // モードを抜けたら reset 閾値を既定値に戻す
   useEffect(() => () => setScrResetMs(null), [setScrResetMs]);
@@ -123,7 +133,7 @@ export default function ConstantMode({
     const maxDevMs = devs.length > 0 ? devs.reduce((a, b) => Math.abs(b) > Math.abs(a) ? b : a, 0) : null;
     const endless = s.targetCount === null;
     // 許容範囲の端 (target ± 許容幅) からの超過。丸めで 0.0 にならないよう、最小でも 0.1ms にする
-    const tol = target * s.thresholdRatio;
+    const tol = target * resolveConstantRatio(s, bpmRef.current);
     const overMs = devMs === null ? null
       : devMs < 0 ? Math.min(-0.1, devMs + tol) : Math.max(0.1, devMs - tol);
 
@@ -157,7 +167,7 @@ export default function ConstantMode({
     if (viewRef.current.state !== "running") return;
     const target = targetMs();
     const dev = intervalMs - target;
-    if (Math.abs(dev) / target > settingsRef.current.thresholdRatio) {
+    if (Math.abs(dev) / target > resolveConstantRatio(settingsRef.current, bpmRef.current)) {
       onDeviation();
       finish("deviation", dev);
       return;
@@ -253,6 +263,9 @@ export default function ConstantMode({
     }
   }
 
+  // 許容誤差の表記 (±20% / ±10ms)。目的の文と共有文で使う
+  const tolLabel = settings.toleranceBy === "ms" ? `±${settings.toleranceMs}ms` : `±${Math.round(level.ratio * 100)}%`;
+
   // 共有するのは、目標を達成したとき (CLEAR!) と、無制限で 2 回以上続けたとき (FINISH!)。
   // FAILED と、回数指定で手を止めたときは出さない
   const shareText = result && (result.endless ? result.count >= 2 : result.reason === "clear")
@@ -261,7 +274,7 @@ export default function ConstantMode({
           ? t("tweetActScr", { n: result.count })
           : t("tweetActKey", { n: result.count, key: result.laneId.replace("KEY", "") }),
         bpm, div: settings.noteDiv, ms: Math.round(targetForDisplay * 10) / 10,
-        pct: Math.round(level.ratio * 100),
+        tol: tolLabel,
       })
     : null;
 
@@ -293,18 +306,64 @@ export default function ConstantMode({
 
         {/* 判定 (許容幅) */}
         <div className="flex flex-col gap-1">
-          <span className="text-xs text-muted-foreground">{t("level")}</span>
-          {/* % は目標間隔に対する割合。実際の ms 範囲はグラフの許容ラインで示す。狭い順に並べる */}
-          <Segmented
-            options={CONSTANT_LEVELS.map(l => l.id).reverse()}
-            value={level.id}
-            label={(id) => `±${Math.round((CONSTANT_LEVELS.find(l => l.id === id)?.ratio ?? 0) * 100)}%`}
-            disabled={locked}
-            onChange={(id) => {
-              const next = CONSTANT_LEVELS.find(l => l.id === id);
-              if (next) onSettingsChange({ ...settings, thresholdRatio: next.ratio });
-            }}
-          />
+          {/* 指定方法 (% / ms) は見出しの行の右に置く (カードの高さを増やさないため) */}
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-muted-foreground">{t("level")}</span>
+            <Segmented
+              options={CONSTANT_TOLERANCE_BYS}
+              value={settings.toleranceBy}
+              disabled={locked}
+              label={(b) => b === "ratio" ? "%" : "ms"}
+              onChange={(toleranceBy) => onSettingsChange({ ...settings, toleranceBy })}
+              className="w-auto"
+              buttonClassName="flex-none h-5 px-2"
+            />
+          </div>
+          {/* どちらも 1 段なので、切り替えても高さは変わらない */}
+          <div className="h-7 flex items-center">
+            {settings.toleranceBy === "ratio" ? (
+              // % は目標間隔に対する割合。実際の ms 範囲はグラフの許容ラインで示す。狭い順に並べる
+              <Segmented
+                options={CONSTANT_LEVELS.map(l => l.id).reverse()}
+                value={level.id}
+                label={(id) => `±${Math.round((CONSTANT_LEVELS.find(l => l.id === id)?.ratio ?? 0) * 100)}%`}
+                disabled={locked}
+                className="w-full"
+                onChange={(id) => {
+                  const next = CONSTANT_LEVELS.find(l => l.id === id);
+                  if (next) onSettingsChange({ ...settings, thresholdRatio: next.ratio });
+                }}
+              />
+            ) : (
+              <div className="flex items-center gap-1.5 w-full justify-end">
+                <span className="text-xs text-muted-foreground">±</span>
+                <input
+                  type="number"
+                  min={CONSTANT_TOLERANCE_MS_MIN} max={CONSTANT_TOLERANCE_MS_MAX}
+                  value={tolText}
+                  disabled={locked}
+                  onChange={e => {
+                    setTolText(e.target.value);
+                    const v = parseInt(e.target.value);
+                    if (!isNaN(v) && v >= CONSTANT_TOLERANCE_MS_MIN && v <= CONSTANT_TOLERANCE_MS_MAX && v !== settings.toleranceMs) {
+                      onSettingsChange({ ...settings, toleranceMs: v });
+                    }
+                  }}
+                  onBlur={e => {
+                    // 範囲外・空欄は範囲内に丸めて確定する
+                    const v = parseInt(e.target.value);
+                    const resolved = isNaN(v)
+                      ? settings.toleranceMs
+                      : Math.min(CONSTANT_TOLERANCE_MS_MAX, Math.max(CONSTANT_TOLERANCE_MS_MIN, v));
+                    setTolText(String(resolved));
+                    if (resolved !== settings.toleranceMs) onSettingsChange({ ...settings, toleranceMs: resolved });
+                  }}
+                  className="w-16 bg-input border border-border text-foreground font-mono text-sm px-1.5 py-0.5 rounded disabled:opacity-50"
+                />
+                <span className="text-xs text-muted-foreground">ms</span>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* 目的: 今の設定で何をすればよいかを 1 文で。
@@ -313,10 +372,12 @@ export default function ConstantMode({
           {/* 判定に効く数値 (目標の ms と許容誤差) だけを、選択中のボタンと同じ青の太字で強調する */}
           {emphasize(t("goalPrefix", { bpm, div: settings.noteDiv, ms: Math.round(targetForDisplay * 10) / 10 }))}
           <br />
-          {emphasize(t("goalTolerance", { pct: Math.round(level.ratio * 100) }))}
+          {emphasize(t("goalTolerance", { tol: tolLabel }))}
           <br />
           {endless ? t("goalEndless") : t("goalCount", { n: settings.targetCount ?? 0 })}
         </div>
+
+        {guide}
 
         {/* 進捗 */}
         <div className="border-t border-border pt-2">

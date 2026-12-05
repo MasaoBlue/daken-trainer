@@ -38,7 +38,8 @@ const ja = {
   // {key} は連打した鍵盤の番号 (1〜7)
   tweetActScr: "{n}回スクラッチを回したよ！",
   tweetActKey: "{key}鍵盤を{n}回連打したよ！",
-  tweetConstant: "BPM{bpm}の{div}分({ms}ms)の誤差±{pct}%以内で{act}",
+  // {tol} は許容誤差 (±20% / ±10ms)
+  tweetConstant: "BPM{bpm}の{div}分({ms}ms)の誤差{tol}以内で{act}",
   tweetSustainNote: "BPM{bpm}の{div}分({ms}ms)以内の間隔で{act}",
   tweetSustainMs: "{ms}ms以内の間隔で{act}",
 
@@ -50,7 +51,7 @@ const ja = {
   // [ ] で囲んだ部分は判定に効く数値で、画面では強調して出す (splitEmphasis を参照)
   // \n は改行位置 (「=」の手前で必ず折る)
   goalPrefix: "BPM{bpm} の {div}分\n= [{ms}ms] を",
-  goalTolerance: "誤差 [±{pct}%] 以内で",
+  goalTolerance: "誤差 [{tol}] 以内で",
   goalCount: "{n}回 入力する",
   goalEndless: "何回続けられるか",
   avgDev: "平均ズレ",
@@ -69,6 +70,8 @@ const ja = {
   gridScr: "スクラッチ基点",
   gridSub: "補助線",
   clap: "クラップ音",
+  // 今のモードの目標の間隔でクラップ音を鳴らす (入力が始まったら止まる)
+  guideClap: "お手本の音",
   metronome: "メトロノーム",
   volume: "音量",
   maxGap: "最大間隔",
@@ -148,7 +151,7 @@ const en: Record<TextKey, string> = {
   tweetScr: "{n} scratches in {dur}!",
   tweetActScr: "{n} scratches",
   tweetActKey: "{n} presses on key {key}",
-  tweetConstant: "{act} at 1/{div} of BPM{bpm} ({ms}ms), all within ±{pct}%!",
+  tweetConstant: "{act} at 1/{div} of BPM{bpm} ({ms}ms), all within {tol}!",
   tweetSustainNote: "{act}, every interval within 1/{div} of BPM{bpm} ({ms}ms)!",
   tweetSustainMs: "{act}, every interval within {ms}ms!",
 
@@ -159,7 +162,7 @@ const en: Record<TextKey, string> = {
   countEndless: "No limit",
   level: "Tolerance",
   goalPrefix: "Hold 1/{div} at BPM{bpm}\n= [{ms}ms]",
-  goalTolerance: "within [±{pct}%]",
+  goalTolerance: "within [{tol}]",
   goalCount: "for {n} inputs",
   goalEndless: "as long as you can",
   avgDev: "Avg off",
@@ -178,6 +181,7 @@ const en: Record<TextKey, string> = {
   gridScr: "From scratch",
   gridSub: "Subdivision",
   clap: "Clap sound",
+  guideClap: "Guide clap",
   metronome: "Metronome",
   volume: "Volume",
   maxGap: "Max gap",

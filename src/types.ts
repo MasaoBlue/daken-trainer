@@ -110,6 +110,10 @@ export type ConstantNoteDiv = 8 | 12 | 16 | 24 | 32;
 export interface ConstantSettings {
   noteDiv: ConstantNoteDiv;
   thresholdRatio: number;      // 許容比率。EASY 0.30 / NORMAL 0.20 / HARD 0.10
+  // 許容誤差の決め方。ratio = 目標間隔に対する割合 (thresholdRatio) / ms = 直接入力 (toleranceMs)。
+  // 切り替えても前の値が残るよう、両方持つ
+  toleranceBy: "ratio" | "ms";
+  toleranceMs: number;         // ms 直接入力のときの許容誤差 (±。1〜100)
   targetCount: number | null;  // 目標枚数。null = ∞ (何枚続くか)
 }
 
@@ -179,6 +183,8 @@ export interface AppConfig {
   };
   scratch: {
     clapOn: boolean;
+    // お手本のクラップ (今のモードの目標の間隔で鳴らし、入力が始まったら止める)。未設定なら鳴らさない
+    guideClapOn?: boolean;
     resetMs: number; // 連皿しきい値 (ms)。500/400/300 から選択
   };
   modes: {
@@ -193,6 +199,9 @@ export interface AppConfig {
     };
     constant: {
       thresholdRatio: number; // 許容比率 (EASY 0.30 / NORMAL 0.20 / HARD 0.10)
+      // 旧 config.json には無いので、読み込み側 (normalizeConstantSettings) で既定値を補う
+      toleranceBy?: "ratio" | "ms";
+      toleranceMs?: number;
       noteDivision?: ConstantNoteDiv;
       targetCount?: number | null; // null = ∞
     };
