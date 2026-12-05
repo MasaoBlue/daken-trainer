@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_opener::OpenerExt;
 
 // clap.mp3 をコンパイル時にバイナリ埋め込み
 static CLAP_MP3: &[u8] = include_bytes!("../assets/clap.mp3");
@@ -587,6 +588,15 @@ fn get_app_data_dir(app: AppHandle) -> Result<String, String> {
     Ok(dir.to_string_lossy().to_string())
 }
 
+// 設定ファイル (config.json) のあるフォルダーを、エクスプローラーで開く
+#[tauri::command]
+fn open_app_data_dir(app: AppHandle) -> Result<(), String> {
+    let dir = data_dir(&app)?;
+    app.opener()
+        .open_path(dir.to_string_lossy().to_string(), None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let epoch    = *EPOCH.get_or_init(Instant::now);
@@ -600,7 +610,7 @@ pub fn run() {
             greet, play_clap, now_ms, set_phoenix_wan_mode,
             read_config, write_config,
             read_records, write_records,
-            export_records, get_app_data_dir,
+            export_records, get_app_data_dir, open_app_data_dir,
         ])
         .setup(move |app| {
             #[cfg(windows)]

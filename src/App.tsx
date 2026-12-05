@@ -13,7 +13,10 @@ import {
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
-import { Play, ChevronsRight, Settings } from "lucide-react";
+import { Play, ChevronsRight, Settings, FolderOpen, Info, ExternalLink } from "lucide-react";
+import { getVersion } from "@tauri-apps/api/app";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import appIconUrl from "../src-tauri/app-icon.svg";
 import "./App.css";
 
 import type {
@@ -41,6 +44,9 @@ import { emphasize } from "@/lib/emphasize";
 import ConstantMode from "./components/ConstantMode";
 import SustainMode from "./components/SustainMode";
 import { ModeSelect } from "./components/ModeSelect";
+
+// このアプリについて (About) に出すリポジトリの URL
+const REPO_URL = "https://github.com/MasaoBlue/daken-trainer";
 
 // ---- キーコンフィグ ユーティリティ -----------------------------------------
 
@@ -659,11 +665,12 @@ function pickTickStep(rangeMs: number): number {
 // - scroll: バー幅は固定のまま canvas を横に伸ばし、最新が見えるよう自動スクロールする
 // - fit:    canvas は表示幅のまま、バーを細くして全部を 1 画面に収める
 type ChartOverflow = "scroll" | "fit";
-const CHART_OVERFLOWS: ReadonlyArray<ChartOverflow> = ["scroll", "fit"];
+// 選択欄の並び順 (標準の全体表示を左に)
+const CHART_OVERFLOWS: ReadonlyArray<ChartOverflow> = ["fit", "scroll"];
 
 // グラフの線の種類。点 (1 回ごとの値) はどちらでも同じように出す
-// - trend (標準): 移動平均 (直近 CHART_TREND_WINDOW 回ぶんの平均)。時間とともにどう変わったかを読む
-// - raw: 1 回ごとの点をそのままつなぐ
+// - raw (標準): 1 回ごとの点をそのままつなぐ
+// - trend: 移動平均 (直近 CHART_TREND_WINDOW 回ぶんの平均)。時間とともにどう変わったかを読む
 type ChartLine = "raw" | "trend";
 const CHART_LINES: ReadonlyArray<ChartLine> = ["raw", "trend"];
 const CHART_TREND_WINDOW = 5;
@@ -1233,6 +1240,10 @@ export default function App() {
   const [showConfig, setShowConfig] = useState(false);
   // 「全クリア」を押して、確認を出している間 true
   const [confirmClear, setConfirmClear] = useState(false);
+  // このアプリについて (About) のダイアログと、そこに出すバージョン (tauri.conf.json の値)
+  const [showAbout, setShowAbout] = useState(false);
+  const [appVersion, setAppVersion] = useState("");
+  useEffect(() => { getVersion().then(setAppVersion).catch(() => {}); }, []);
   const [assigningTarget, setAssigningTarget] = useState<string | null>(null);
   const assigningRef    = useRef<string | null>(null);
 
@@ -1243,12 +1254,12 @@ export default function App() {
   const [chartScale, setChartScale] = useState<ChartScale>("linear");
   const chartScaleRef = useRef<ChartScale>("linear");
   // バーが表示幅を超えたときの見せ方 (scroll / fit) と、現在のバー 1 本の幅 (tooltip の当たり判定用)
-  const [chartOverflow, setChartOverflow] = useState<ChartOverflow>("scroll");
-  const chartOverflowRef = useRef<ChartOverflow>("scroll");
+  const [chartOverflow, setChartOverflow] = useState<ChartOverflow>("fit");
+  const chartOverflowRef = useRef<ChartOverflow>("fit");
   const chartBarWRef = useRef<number>(CHART_BAR_W);
   // グラフの線の種類 (点をつなぐ / 移動平均)。描画ループから読むので ref にも持つ
-  const [chartLine, setChartLine] = useState<ChartLine>("trend");
-  const chartLineRef = useRef<ChartLine>("trend");
+  const [chartLine, setChartLine] = useState<ChartLine>("raw");
+  const chartLineRef = useRef<ChartLine>("raw");
   // 縦軸の上限 (間隔(ms) 表示のとき。Constant は目標間隔まわりを自動拡大するので対象外)
   // "auto" = 入力に合わせて決める (effectiveChartMax を参照)
   const [chartMaxMs, setChartMaxMs] = useState<number | "auto">(CHART_MAX_MS_DEFAULT);
@@ -1528,7 +1539,7 @@ export default function App() {
         }
         setPhoenixWan(config.input.phoenixWan);
         invoke("set_phoenix_wan_mode", { enabled: config.input.phoenixWan }).catch(console.error);
-        // 既存の設定ファイルには無い項目。未設定なら移動平均
+        // 既存の設定ファイルには無い項目。未設定なら実測値 (点をつなぐ)
         if (config.display.chartLine === "raw" || config.display.chartLine === "trend") {
           chartLineRef.current = config.display.chartLine;
           setChartLine(config.display.chartLine);
@@ -2661,7 +2672,8 @@ export default function App() {
               setLang(l);
               updateConfig("display", { language: l });
             }}
-            buttonClassName="h-7 px-2"
+            // 幅は文字数なりにする (等分だと、長い English が自分の幅に収まらず右の余白が無くなる)
+            buttonClassName="flex-none h-7 px-2 whitespace-nowrap"
           />
         </div>
         <div className="shrink-0 flex gap-2 justify-center" style={{ width }}>
@@ -2684,7 +2696,7 @@ export default function App() {
           <ChevronsRight className="w-3 h-3" /> {t("backToLive")}
         </Button>
         </div>
-        <div className="flex-1 flex justify-end">
+        <div className="flex-1 flex justify-end gap-2">
           <Button
             size="sm"
             variant="outline"
@@ -2692,6 +2704,17 @@ export default function App() {
             className="h-7 text-xs"
           >
             <Settings className="w-3 h-3" /> {t("keyConfig")}
+          </Button>
+          {/* このアプリについて (バージョン、リポジトリ、設定フォルダー)。幅が無いのでアイコンだけにする */}
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setShowAbout(true)}
+            className="h-7 w-7 px-0"
+            aria-label={t("about")}
+            title={t("about")}
+          >
+            <Info className="w-3.5 h-3.5" />
           </Button>
         </div>
       </div>
@@ -3447,6 +3470,45 @@ export default function App() {
       </Card>
 
       {/* キーコンフィグ ダイアログ */}
+      {/* このアプリについて */}
+      <Dialog open={showAbout} onOpenChange={setShowAbout}>
+        <DialogContent className="bg-zinc-900 border-border w-[360px] font-mono opacity-100">
+          <DialogHeader>
+            <DialogTitle className="text-lg text-muted-foreground">{t("about")}</DialogTitle>
+          </DialogHeader>
+          <div className="flex items-center gap-3">
+            <img src={appIconUrl} alt="" className="w-12 h-12 shrink-0" />
+            <div className="flex flex-col">
+              <span className="text-base font-bold text-foreground">Daken Trainer</span>
+              <span className="text-xs text-muted-foreground tabular-nums">{appVersion ? `v${appVersion}` : " "}</span>
+            </div>
+          </div>
+          <p className="text-xs leading-relaxed text-zinc-300">{t("aboutDesc")}</p>
+          <div className="flex flex-col gap-2 border-t border-border pt-3">
+            <Button
+              variant="outline"
+              size="sm"
+              className="justify-start text-xs"
+              onClick={() => { openUrl(REPO_URL).catch(console.error); }}
+            >
+              <ExternalLink className="w-3 h-3" /> GitHub
+            </Button>
+            {/* 設定ファイル (config.json) のあるフォルダーをエクスプローラーで開く */}
+            <Button
+              variant="outline"
+              size="sm"
+              className="justify-start text-xs"
+              onClick={() => { invoke("open_app_data_dir").catch(console.error); }}
+            >
+              <FolderOpen className="w-3 h-3" /> {t("openConfigDir")}
+            </Button>
+          </div>
+          <div className="flex justify-end mt-1">
+            <Button variant="outline" size="sm" onClick={() => setShowAbout(false)}>{t("close")}</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={showConfig} onOpenChange={(open) => { if (!open) closeConfig(); }}>
         <DialogContent className="bg-zinc-900 border-border min-w-[480px] font-mono opacity-100">
           <DialogHeader>

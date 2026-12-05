@@ -1,4 +1,5 @@
-use serde_json::{json, Value};
+use serde::Serialize;
+use serde_json::{json, Map, Value};
 use std::fs;
 use std::path::PathBuf;
 
@@ -14,8 +15,25 @@ pub fn read_json(path: &PathBuf) -> Result<Value, String> {
     serde_json::from_str(&content).map_err(|e| e.to_string())
 }
 
+// ファイルに書くときのキーの順番: "version" を一番上に、残りはアルファベット順
+// (serde_json の Map はキーの順に並ぶので、入れ子の中もアルファベット順になる)
+#[derive(Serialize)]
+struct VersionFirst<'a> {
+    version: &'a Value,
+    #[serde(flatten)]
+    rest: Map<String, Value>,
+}
+
 pub fn write_json(path: &PathBuf, value: &Value) -> Result<(), String> {
-    let content = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+    let content = match value.as_object() {
+        Some(obj) if obj.contains_key("version") => {
+            let mut rest = obj.clone();
+            let version = rest.remove("version").unwrap_or(Value::Null);
+            serde_json::to_string_pretty(&VersionFirst { version: &version, rest })
+        }
+        _ => serde_json::to_string_pretty(value),
+    }
+    .map_err(|e| e.to_string())?;
     fs::write(path, content).map_err(|e| e.to_string())
 }
 
@@ -33,8 +51,8 @@ pub fn default_config() -> Value {
             "gridSubdivision": 4,
             "chartScale": "linear",
             "chartMaxMs": "auto",
-            "chartLine": "trend",
-            "chartOverflow": "scroll"
+            "chartLine": "raw",
+            "chartOverflow": "fit"
         },
         "tempo": {
             "bpm": 150,
@@ -47,7 +65,7 @@ pub fn default_config() -> Value {
         "scratch": {
             "clapOn": true,
             "guideClapOn": false,
-            "resetMs": 500
+            "resetMs": 300
         },
         "modes": {
             "current": "free",

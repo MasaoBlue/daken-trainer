@@ -11,6 +11,11 @@ const ja = {
   playFromHere: "ここから再生",
   backToLive: "ライブに戻る",
   keyConfig: "キー設定",
+  // このアプリについて (About) のダイアログ
+  about: "このアプリについて",
+  aboutDesc: "beatmania IIDXのスクラッチや鍵盤の練習をするための非公式ツールです。",
+  // 設定ファイルのあるフォルダーを開くボタン
+  openConfigDir: "設定フォルダーを開く",
 
   modeFree: "自由入力",
   modeChallenge: "時間内に何回入力できるか",
@@ -100,7 +105,7 @@ const ja = {
   // 縦軸を目標や上限の線のまわりに拡大する選択肢 (Constant / Sustain)
   axisFocus: "フォーカス",
   // グラフの線の種類 (1 回ごとの点をつなぐ / 直近 5 回の移動平均)
-  lineRaw: "点をつなぐ",
+  lineRaw: "実測値",
   lineTrend: "移動平均",
   overflowScroll: "スクロール",
   overflowFit: "全体表示",
@@ -126,6 +131,9 @@ const en: Record<TextKey, string> = {
   playFromHere: "Play from here",
   backToLive: "Back to live",
   keyConfig: "Key Config",
+  about: "About",
+  aboutDesc: "An unofficial tool for practicing beatmania IIDX scratching and key presses.",
+  openConfigDir: "Open config folder",
 
   // 英語の説明も 1 行 (約 20 文字) に収める。折り返すと左カラムの縦幅が足りなくなる
   modeFree: "Free input",
@@ -204,7 +212,7 @@ const en: Record<TextKey, string> = {
   axisMaxLabel: "Vertical axis maximum",
   auto: "Auto",
   axisFocus: "Focus",
-  lineRaw: "Connect",
+  lineRaw: "Raw",
   lineTrend: "Moving avg",
   overflowScroll: "Scroll",
   overflowFit: "Fit all",
