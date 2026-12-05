@@ -688,9 +688,11 @@ function chartLayout(overflow: ChartOverflow, containerW: number, count: number,
 }
 
 // Constant / Sustain の許容範囲の外側の色。判定の SLOW / FAST の文字 (text-red-400 / text-blue-400) と同じ
-// お手本のクラップ: 何回鳴らしたら間をあけるかと、あける時間の下限 (ms)
+// お手本のクラップ: 何回鳴らしたら間をあけるか。
+// あける時間は「間隔 × GUIDE_CLAP_REST_BEATS」で、速い刻みでも短すぎないよう下限 (ms) を設ける
 const GUIDE_CLAP_COUNT = 5;
-const GUIDE_CLAP_REST_MIN_MS = 1000;
+const GUIDE_CLAP_REST_BEATS = 10;
+const GUIDE_CLAP_REST_MIN_MS = 1500;
 
 // 縦軸の上限「自動」の範囲と刻み (ms)
 const CHART_AUTO_MIN_MS = 200;
@@ -2276,9 +2278,9 @@ export default function App() {
             }, Math.max(0, g.next - nowMs));
             g.count += 1;
             if (g.count >= GUIDE_CLAP_COUNT) {
-              // ひとまとまり鳴らし終えた: 間をあける (鳴らした長さと同じだけ。速い刻みでも短すぎないよう下限あり)
+              // ひとまとまり鳴らし終えた: 間をあける
               g.count = 0;
-              g.next += Math.max(GUIDE_CLAP_REST_MIN_MS, interval * GUIDE_CLAP_COUNT);
+              g.next += Math.max(GUIDE_CLAP_REST_MIN_MS, interval * GUIDE_CLAP_REST_BEATS);
             } else {
               g.next += interval;
             }
