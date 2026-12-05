@@ -16,6 +16,10 @@ const ja = {
   aboutDesc: "beatmania IIDXのスクラッチや鍵盤の練習をするための非公式ツールです。",
   // 設定ファイルのあるフォルダーを開くボタン
   openConfigDir: "設定フォルダーを開く",
+  // 新しいバージョンのお知らせ (起動時)。{latest} {current} は v 付きのバージョン
+  updateTitle: "新しいバージョンがあります",
+  updateDesc: "{latest} が公開されています。\n現在のバージョン: {current}",
+  updateOpen: "リリースページを開く",
 
   modeFree: "自由入力",
   modeChallenge: "時間内に何回入力できるか",
@@ -134,6 +138,9 @@ const en: Record<TextKey, string> = {
   about: "About",
   aboutDesc: "An unofficial tool for practicing beatmania IIDX scratching and key presses.",
   openConfigDir: "Open config folder",
+  updateTitle: "Update available",
+  updateDesc: "{latest} is available.\nCurrent version: {current}",
+  updateOpen: "Open release page",
 
   // 英語の説明も 1 行 (約 20 文字) に収める。折り返すと左カラムの縦幅が足りなくなる
   modeFree: "Free input",

@@ -45,8 +45,8 @@ import ConstantMode from "./components/ConstantMode";
 import SustainMode from "./components/SustainMode";
 import { ModeSelect } from "./components/ModeSelect";
 
-// このアプリについて (About) に出すリポジトリの URL
-const REPO_URL = "https://github.com/MasaoBlue/daken-trainer";
+// リポジトリの URL (About に出す) と、起動時の更新の確認
+import { REPO_URL, checkUpdate, type UpdateInfo } from "./lib/update";
 
 // ---- キーコンフィグ ユーティリティ -----------------------------------------
 
@@ -1245,7 +1245,16 @@ export default function App() {
   // このアプリについて (About) のダイアログと、そこに出すバージョン (tauri.conf.json の値)
   const [showAbout, setShowAbout] = useState(false);
   const [appVersion, setAppVersion] = useState("");
-  useEffect(() => { getVersion().then(setAppVersion).catch(() => {}); }, []);
+  // 新しいバージョンのお知らせ。起動時に 1 回だけ GitHub の最新リリースを確認し、あればダイアログを出す
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [showUpdate, setShowUpdate] = useState(false);
+  useEffect(() => {
+    getVersion().then(async (v) => {
+      setAppVersion(v);
+      const info = await checkUpdate(v);
+      if (info) { setUpdateInfo(info); setShowUpdate(true); }
+    }).catch(() => {});
+  }, []);
   const [assigningTarget, setAssigningTarget] = useState<string | null>(null);
   const assigningRef    = useRef<string | null>(null);
 
@@ -3507,6 +3516,30 @@ export default function App() {
           </div>
           <div className="flex justify-end mt-1">
             <Button variant="outline" size="sm" onClick={() => setShowAbout(false)}>{t("close")}</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* 新しいバージョンのお知らせ (起動時に見つかったときだけ出る) */}
+      <Dialog open={showUpdate && updateInfo !== null} onOpenChange={setShowUpdate}>
+        <DialogContent className="bg-zinc-900 border-border w-[360px] font-mono opacity-100">
+          <DialogHeader>
+            <DialogTitle className="text-lg text-muted-foreground">{t("updateTitle")}</DialogTitle>
+          </DialogHeader>
+          <p className="text-xs leading-relaxed text-zinc-300 whitespace-pre-line">
+            {t("updateDesc", { latest: `v${updateInfo?.version ?? ""}`, current: `v${appVersion}` })}
+          </p>
+          <div className="flex justify-end gap-2 mt-1">
+            <Button variant="outline" size="sm" onClick={() => setShowUpdate(false)}>{t("close")}</Button>
+            <Button
+              size="sm"
+              onClick={() => {
+                if (updateInfo) openUrl(updateInfo.url).catch(console.error);
+                setShowUpdate(false);
+              }}
+            >
+              <ExternalLink className="w-3 h-3" /> {t("updateOpen")}
+            </Button>
           </div>
         </DialogContent>
       </Dialog>
