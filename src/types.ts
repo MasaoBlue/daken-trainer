@@ -152,6 +152,17 @@ export interface SustainSettings {
   targetCount: number | null;  // 目標枚数。null = ∞ (何枚続くか)
 }
 
+// ---- 動画と見比べる ---------------------------------------------------------
+
+// Free モードで、YouTube の動画の一部分を再生しながら入力し、あとで見比べるための設定
+export interface VideoSettings {
+  on: boolean;       // 動画の欄を出すか
+  url: string;
+  startSec: number;  // 再生を始める位置 (秒)
+  endSec: number;    // 再生を止める位置 (秒)
+  offsetMs: number;  // 見比べるときの、レーンの表示のずれ補正 (ms。+ でレーン側を進める)
+}
+
 // ---- 設定型 ----------------------------------------------------------------
 
 export type AppMode = "free" | "challenge" | "drill" | "constant" | "sustain" | "pattern";
@@ -221,6 +232,8 @@ export interface AppConfig {
     };
     // 旧 config.json には無いので、読み込み側 (normalizePatternSettings) で既定値を補う
     pattern?: Partial<import("./lib/pattern").PatternSettings>;
+    // 旧 config.json には無いので、読み込み側 (normalizeVideoSettings) で既定値を補う
+    video?: Partial<VideoSettings>;
     drill: Record<string, never>;
   };
 }

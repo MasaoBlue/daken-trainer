@@ -1,4 +1,4 @@
-import type { ConstantSettings, LaneDef, SustainSettings } from "./types";
+import type { ConstantSettings, LaneDef, SustainSettings, VideoSettings } from "./types";
 
 // ---- Constant モード -------------------------------------------------------
 
@@ -120,6 +120,21 @@ export const SCR_INPUT_DEDUP_MS = 300;
 // という不整合が出るので、SCR_INPUT_DEDUP_MS と同値以上に揃える。
 export const AXIS_TIMEOUT = SCR_INPUT_DEDUP_MS;
 export const SCR_RESET_MS = 300;
+
+// 動画と見比べる機能の既定値と、設定ファイルの値の読み込み (項目が無い・おかしいときは既定値)
+export const VIDEO_DEFAULTS: VideoSettings = { on: false, url: "", startSec: 0, endSec: 30, offsetMs: 0 };
+export function normalizeVideoSettings(raw: Partial<VideoSettings> | undefined): VideoSettings {
+  const d = VIDEO_DEFAULTS;
+  const num = (v: unknown, fallback: number, min: number, max: number) =>
+    typeof v === "number" && isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback;
+  return {
+    on: typeof raw?.on === "boolean" ? raw.on : d.on,
+    url: typeof raw?.url === "string" ? raw.url : d.url,
+    startSec: num(raw?.startSec, d.startSec, 0, 86400),
+    endSec: num(raw?.endSec, d.endSec, 0, 86400),
+    offsetMs: num(raw?.offsetMs, d.offsetMs, -2000, 2000),
+  };
+}
 
 // グラフの対象を「全レーン」にするときのレーン id (トリルなど、複数のレーンにまたがる入力のリズムを見る)
 export const ALL_LANES = "ALL";

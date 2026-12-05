@@ -22,14 +22,14 @@ import "./App.css";
 import type {
   InputEvent, Binding, KeyConfig, Channel, Span, LaneDef,
   GridMode, ScrInfo, IntervalEntry, ChallengeState,
-  AppConfig, AppMode, AppRecords, ChallengeRecord, DrillResult, RapidPressResult, ConstantResult,
+  AppConfig, AppMode, VideoSettings, AppRecords, ChallengeRecord, DrillResult, RapidPressResult, ConstantResult,
   ConstantNoteDiv, ConstantSettings, SustainSettings,
 } from "./types";
 import {
   CANVAS_H, HEADER_H, AXIS_TIMEOUT, SCR_INPUT_DEDUP_MS, SCR_RESET_MS,
   CHART_BAR_W, CHART_W, CHART_H, CHART_PAD_L, GREEN_NUM_DEFAULT,
   LANE_DEFS, KEY_DEFS, laneAccentColor, lanesForSide,
-  ALL_LANES, chordWindowMs, FREE_TARGET_DIVS, SUSTAIN_DEFAULTS, normalizeSustainSettings, resolveSustainLimitMs, resolveConstantRatio, roundMs, fmtMs,
+  ALL_LANES, chordWindowMs, VIDEO_DEFAULTS, normalizeVideoSettings, FREE_TARGET_DIVS, SUSTAIN_DEFAULTS, normalizeSustainSettings, resolveSustainLimitMs, resolveConstantRatio, roundMs, fmtMs,
   CONSTANT_DEFAULTS, normalizeConstantSettings, CHALLENGE_DURATIONS, CHALLENGE_DURATION_DEFAULT,
   CHART_MAX_MS_OPTIONS, CHART_MAX_MS_DEFAULT,
 } from "./constants";
@@ -45,6 +45,8 @@ import ConstantMode from "./components/ConstantMode";
 import SustainMode from "./components/SustainMode";
 import { ModeSelect } from "./components/ModeSelect";
 import PatternMode from "./components/PatternMode";
+import VideoPanel, { VIDEO_W } from "./components/VideoPanel";
+import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { PatternEngine, PATTERN_DEFAULTS, normalizePatternSettings, type PatternSettings } from "./lib/pattern";
 import { drawPatternGuide, PATTERN_BAND_H } from "./lib/patternDraw";
 
@@ -1346,6 +1348,19 @@ export default function App() {
   const patternEngineRef = useRef<PatternEngine | null>(null);
   if (patternEngineRef.current === null) patternEngineRef.current = new PatternEngine();
   const patternEngine = patternEngineRef.current;
+  // 動画と見比べる (Free)。欄を出している間はウィンドウの幅を広げる
+  const [videoSettings, setVideoSettings] = useState<VideoSettings>(VIDEO_DEFAULTS);
+  const showVideo = appMode === "free" && videoSettings.on;
+  const videoShownRef = useRef(false);
+  useEffect(() => {
+    // 起動時に欄を出さない場合は、ウィンドウの大きさに触らない (手で変えた大きさを保つ)
+    if (!showVideo && !videoShownRef.current) return;
+    videoShownRef.current = showVideo;
+    // アプリの外 (ブラウザー) で開いたときはウィンドウを操作できないので、失敗しても何もしない
+    try {
+      getCurrentWindow().setSize(new LogicalSize(showVideo ? 850 + VIDEO_W + 34 : 850, 930)).catch(() => {});
+    } catch { /* 何もしない */ }
+  }, [showVideo]);
   // お手本の欄に出す案内 (「入力で開始」)。描画ループから読むので ref にも持つ
   const patternPromptRef = useRef("");
   const sustainSettingsRef = useRef<SustainSettings>(SUSTAIN_DEFAULTS);
@@ -1604,6 +1619,7 @@ export default function App() {
         freeTargetDivRef.current = savedTarget;
         // 旧 config.json には sustain が無いので、その場合は既定値になる
         setPatternSettings(normalizePatternSettings(config.modes.pattern));
+        setVideoSettings(normalizeVideoSettings(config.modes.video));
         const ss = normalizeSustainSettings(config.modes.sustain);
         setSustainSettings(ss);
         sustainSettingsRef.current = ss;
@@ -1736,6 +1752,27 @@ export default function App() {
     setPatternSettings(s);
     updateConfig("modes", { pattern: s });
   }, [updateConfig]);
+
+  const handleVideoSettingsChange = useCallback((s: VideoSettings) => {
+    setVideoSettings(s);
+    updateConfig("modes", { video: s });
+  }, [updateConfig]);
+  // 動画と見比べる機能から、レーンの表示を動かす (指定の時刻から再生 / その場で止める) と、今の時刻
+  const appNowMs = useCallback(() => performance.now() - startRef.current, []);
+  const playTimelineFrom = useCallback((ms: number) => {
+    const now = performance.now() - startRef.current;
+    chartLinkSavedRef.current = null;
+    pausedMaxMsRef.current = now;
+    playbackRef.current = { mode: "playing", viewMs: ms, startedAt: now };
+    setMode("playing");
+  }, []);
+  const pauseTimeline = useCallback(() => {
+    const now = performance.now() - startRef.current;
+    const pb = playbackRef.current;
+    if (pb.mode !== "playing") return;
+    playbackRef.current = { mode: "paused", viewMs: pb.viewMs + (now - pb.startedAt), startedAt: 0 };
+    setMode("paused");
+  }, []);
 
   const onScratchReset =useCallback((cb: (finalCount: number, firstDir: number) => void) => {
     scratchResetCallbacks.current.add(cb);
@@ -2844,6 +2881,15 @@ export default function App() {
                 </p>
               )}
               <div className="border-t border-border mt-2 pt-2">{guideClapToggle}</div>
+              {/* 動画と見比べる: 右側に動画の欄を出す (ウィンドウの幅が広がる) */}
+              <div className="flex items-center gap-2 mt-2">
+                <Checkbox
+                  id="video-on"
+                  checked={videoSettings.on}
+                  onCheckedChange={(checked) => handleVideoSettingsChange({ ...videoSettings, on: !!checked })}
+                />
+                <Label htmlFor="video-on" className="text-xs cursor-pointer">{t("videoCompare")}</Label>
+              </div>
             </CardContent>
           </Card>
         )}
@@ -3291,6 +3337,19 @@ export default function App() {
           </CardContent>
         </Card>
         </div>
+
+        {/* 動画と見比べる (Free で有効にしたときだけ) */}
+        {showVideo && (
+          <VideoPanel
+            settings={videoSettings}
+            onSettingsChange={handleVideoSettingsChange}
+            nowMs={appNowMs}
+            playTimelineFrom={playTimelineFrom}
+            pauseTimeline={pauseTimeline}
+            goLive={goLive}
+            t={t}
+          />
+        )}
       </div>
       </div>
 
