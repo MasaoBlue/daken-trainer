@@ -6,7 +6,7 @@
 //
 // 入力履歴をさかのぼっている間と、結果が出ている間は、その時刻に出ていたお手本を動きなしで出す。
 // 間違えて終わったあとの時刻では、間違えた段を一番下に出して「正解と実際」を示す:
-//   押せたレーン = ノーツ + 白い枠 / 足りなかったレーン = 赤い枠だけ / その段に無いのに押したレーン = 赤いノーツ
+//   押せたレーン = ノーツ + 白い枠 / 足りなかったレーン = ノーツ + 赤い枠 / その段に無いのに押したレーン = 赤いノーツ
 
 import type { LaneDef } from "../types";
 import {
@@ -81,18 +81,13 @@ export function drawPatternGuide(
         const r = noteRect(id, yBottom);
         if (!r) continue;
         const hit = marked && fail.pressed.includes(id);
-        if (marked && fail.kind === "short" && !hit) {
-          // 足りなかったレーン: 赤い枠だけ
-          ctx.strokeStyle = MISS_COLOR; ctx.lineWidth = 2;
-          ctx.strokeRect(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
-          continue;
-        }
         ctx.globalAlpha = j === 0 ? 1 : 0.6;
         ctx.fillStyle = r.color;
         ctx.fillRect(r.x, r.y, r.w, r.h);
         ctx.globalAlpha = 1;
-        if (hit) {
-          ctx.strokeStyle = "#fff"; ctx.lineWidth = 2;
+        // 押せたレーンは白い枠、足りなかったレーンは赤い枠で囲む (お手本のノーツは残す)
+        if (hit || (marked && fail.kind === "short")) {
+          ctx.strokeStyle = hit ? "#fff" : MISS_COLOR; ctx.lineWidth = 2;
           ctx.strokeRect(r.x - 1, r.y - 1, r.w + 2, r.h + 2);
         }
       }
