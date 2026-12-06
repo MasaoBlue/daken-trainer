@@ -2444,6 +2444,8 @@ export default function App() {
           for (const cb of anyInputCallbacks.current) cb(resolved.laneId, nowJs);
         }
       } else if (ev.kind === "ButtonUp") {
+        // Pattern: 同時押しの途中で先に押した鍵盤を離したかどうかを、エンジンに伝える
+        if (appModeRef.current === "pattern") patternEngine.onRelease(resolved.laneId, nowJs);
         const ch = getOrCreateChannel(ev.source, resolved.laneId, resolved.kind);
         const last = ch.spans.at(-1);
         if (last && last.end === null) {

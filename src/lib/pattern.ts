@@ -32,6 +32,7 @@ export interface PatternSettings {
   streamCount: number;   // sight 以外: 入力する段の数 (0 = 無限)
   visible: number;       // sight 以外: 一度に見せる段の数 (1〜7)
   pitch: number;         // お手本の段と段の間隔 (px)。広いと見分けやすく、詰めると読みにくい
+  chordGap: number;      // 同時押しで、最初の入力から最後の入力までに許す時間 (ms)。0 = 制限なし (押している間に入力すればよい)
   includeScr: boolean;   // sight / chord: スクラッチを混ぜるか
   chordMax: number;      // chord: 同時押しの最大数 (2〜4)
   classic: ClassicId;    // classic: 形
@@ -46,10 +47,12 @@ export const PATTERN_STREAM_COUNTS: ReadonlyArray<number> = [10, 20, 30, 50, 0];
 export const PATTERN_ADJACENT_COUNTS: ReadonlyArray<number> = [2, 3, 4, 5, 6];
 export const PATTERN_VISIBLES: ReadonlyArray<number> = [1, 2, 3, 4, 5, 6, 7];
 export const PATTERN_PITCHES: ReadonlyArray<number> = [12, 16, 20, 28, 36];
+// 0 は制限なし
+export const PATTERN_CHORD_GAPS: ReadonlyArray<number> = [50, 100, 200, 500, 0];
 export const PATTERN_CHORD_MAXES: ReadonlyArray<number> = [2, 3, 4];
 
 export const PATTERN_DEFAULTS: PatternSettings = {
-  kind: "sight", sightCount: 7, sightSets: 0, streamCount: 20, visible: 3, pitch: 20, includeScr: false, chordMax: 2,
+  kind: "sight", sightCount: 7, sightSets: 0, streamCount: 20, visible: 3, pitch: 20, chordGap: 0, includeScr: false, chordMax: 2,
   classic: "stairs", classicDir: "up", adjacentCount: 2,
 };
 
@@ -65,6 +68,7 @@ export function normalizePatternSettings(raw: Partial<PatternSettings> | undefin
     streamCount: pick(raw?.streamCount, PATTERN_STREAM_COUNTS, d.streamCount),
     visible: pick(raw?.visible, PATTERN_VISIBLES, d.visible),
     pitch: pick(raw?.pitch, PATTERN_PITCHES, d.pitch),
+    chordGap: pick(raw?.chordGap, PATTERN_CHORD_GAPS, d.chordGap),
     includeScr: typeof raw?.includeScr === "boolean" ? raw.includeScr : d.includeScr,
     chordMax: pick(raw?.chordMax, PATTERN_CHORD_MAXES, d.chordMax),
     classic: pick(raw?.classic, CLASSIC_IDS, d.classic),
@@ -85,11 +89,13 @@ export const PATTERN_MAX_ROWS = 7;
 export const REVEAL_DELAY_MS = 500;
 // 結果の表示中、この時間入力が無ければ次の入力で再挑戦できる
 const ARM_MS = 500;
-// 同時押しとして認める、最初の入力から最後の入力までの時間。
-// 実際のコントローラーでは同時に押したつもりでも 10〜30ms ずれるので、余裕を持たせる。
-// スクラッチは皿が動き出してから検知するまでが鍵盤より遅いので、含む段は広くする
-export const CHORD_WINDOW_MS = 50;
-export const CHORD_WINDOW_SCR_MS = 90;
+// 同時押しの決まり: 先に押した鍵盤を離す前に、残りのレーンを入力すればよい (ぴったり同時でなくてよい)。
+// 先に押した鍵盤を離したとき、違うレーンを入力したとき、設定の時間 (chordGap) を過ぎたときは「ばらけた」とする。
+// スクラッチには「押している間」が無いので、入力してからこの時間だけ押している扱いにする。
+// 皿が動き出してから検知するまでが鍵盤より遅いので、鍵盤より長めに取る
+const SCR_HOLD_MS = 150;
+// chordGap を決めているときも、スクラッチを含む段はこの時間までは待つ
+const SCR_MIN_GAP_MS = 90;
 // スクラッチを含む段を入力した直後は、回し続けている皿の入力を次の段の誤入力にしない
 const SCR_GRACE_MS = 150;
 
@@ -267,6 +273,7 @@ export class PatternEngine {
   private next: () => PatternRow = () => [];
   private rowShownAt = 0;
   private rowFirstPressAt = 0;
+  private scrPressAt = 0;       // 今の段でスクラッチを入力した時刻
   private lastInputAt = -Infinity;
   private scrGraceUntil = -Infinity;
   private firstTimes: number[] = [];
@@ -393,6 +400,7 @@ export class PatternEngine {
     }
     if (this.pressed.has(lane)) return; // 同じ段の中の押し直しは数えない
     if (this.pressed.size === 0) this.rowFirstPressAt = t;
+    if (lane === "SCR") this.scrPressAt = t;
     this.pressed.add(lane);
     if (this.pressed.size < row.length) return;
 
@@ -420,6 +428,11 @@ export class PatternEngine {
     this.onChange();
   }
 
+  // 鍵盤を離した。同時押しの途中で、先に押した鍵盤を離したら「ばらけた」とする
+  onRelease(lane: string, t: number) {
+    if (this.phase === "running" && this.pressed.has(lane)) this.miss([...this.pressed], t);
+  }
+
   // 毎フレーム呼ぶ。時間で進む状態 (譜面を出す、同時押しの時間切れ、再挑戦の受け付け) を進める
   tick(now: number) {
     if (this.phase === "countdown" && now >= this.revealAt) {
@@ -427,10 +440,12 @@ export class PatternEngine {
       this.rowShownAt = this.revealAt;
       this.onChange();
     } else if (this.phase === "running" && this.pressed.size > 0) {
-      const row = this.rows[this.index];
-      const window = row.includes("SCR") ? CHORD_WINDOW_SCR_MS : CHORD_WINDOW_MS;
-      // 同時押しの残りが時間内に来なかった = ばらけた
-      if (now - this.rowFirstPressAt > window) this.miss([...this.pressed], now);
+      // 同時押しの残りが来ないまま、設定の時間を過ぎた / スクラッチの「押している扱い」が切れた = ばらけた
+      const gap = this.settings.chordGap;
+      const hasScr = this.rows[this.index].includes("SCR");
+      const timedOut = gap > 0 && now - this.rowFirstPressAt > (hasScr ? Math.max(gap, SCR_MIN_GAP_MS) : gap);
+      const scrGone = this.pressed.has("SCR") && now - this.scrPressAt > Math.max(gap, SCR_HOLD_MS);
+      if (timedOut || scrGone) this.miss([...this.pressed], now);
     } else if (this.phase === "done" && !this.armed && now - this.lastInputAt > ARM_MS) {
       this.armed = true;
       this.onChange();

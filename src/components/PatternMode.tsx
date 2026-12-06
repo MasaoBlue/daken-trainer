@@ -12,7 +12,7 @@ import { emphasize } from "@/lib/emphasize";
 import type { TFn, TextKey } from "@/lib/i18n";
 import {
   CLASSIC_DIRS, CLASSIC_IDS, PATTERN_ADJACENT_COUNTS, PATTERN_CHORD_MAXES, PATTERN_KINDS, PATTERN_SIGHT_COUNTS,
-  PATTERN_PITCHES, PATTERN_SIGHT_SETS, PATTERN_STREAM_COUNTS, PATTERN_VISIBLES, classicHasDir, patternGoal,
+  PATTERN_CHORD_GAPS, PATTERN_PITCHES, PATTERN_SIGHT_SETS, PATTERN_STREAM_COUNTS, PATTERN_VISIBLES, classicHasDir, patternGoal,
   type ClassicDir, type ClassicId, type PatternEngine, type PatternKind, type PatternSettings,
 } from "@/lib/pattern";
 
@@ -78,6 +78,9 @@ export default function PatternMode({
   const total = singleSet ? settings.sightCount : goalCount;
   const shown = phase === "ready" ? 0 : singleSet ? engine.index : engine.count;
   const set = (patch: Partial<PatternSettings>) => onSettingsChange({ ...settings, ...patch });
+  // 同時押しが出る設定か (同時の猶予の行を出すかどうか)
+  const hasChord = settings.kind === "scratch" || settings.kind === "chord"
+    || (settings.kind === "classic" && ["double", "spiral", "adjacent", "c4756"].includes(settings.classic));
 
   const row = (label: string, control: ReactNode) => (
     <div className="h-7 flex items-center justify-between gap-2">
@@ -133,8 +136,8 @@ export default function PatternMode({
         {/* 種類 */}
         {row(t("patKind"), smallSelect(settings.kind, PATTERN_KINDS, k => t(KIND_LABELS[k]), kind => set({ kind }), "w-[96px]"))}
 
-        {/* 種類ごとの設定。行数は種類で変わるので、一番多い種類 (定番の形の隣接同時 = 6 行) の高さで固定する */}
-        <div className="h-[188px] flex flex-col gap-1">
+        {/* 種類ごとの設定。行数は種類で変わるので、一番多い種類 (定番の形の隣接同時 = 7 行) の高さで固定する */}
+        <div className="h-[220px] flex flex-col gap-1">
           {settings.kind === "sight" && row(t("patNotes"), (
             <Segmented
               options={PATTERN_SIGHT_COUNTS} value={settings.sightCount} disabled={locked}
@@ -175,6 +178,9 @@ export default function PatternMode({
           {/* お手本の段と段の間隔。広いと見分けやすく、詰めると読みにくい */}
           {row(t("patPitch"),
             smallSelect(settings.pitch, PATTERN_PITCHES, n => `${n}px`, pitch => set({ pitch })))}
+          {/* 同時押しで、最初の入力から最後の入力までに許す時間。制限なしは、先に押した鍵盤を離す前に入力すればよい */}
+          {hasChord && row(t("patChordGap"),
+            smallSelect(settings.chordGap, PATTERN_CHORD_GAPS, n => n === 0 ? t("patNoLimit") : `${n}ms`, chordGap => set({ chordGap }), "w-[88px]"))}
         </div>
 
         {/* 目的: 今の設定で何をすればよいか。行数は種類で変わるので、一番多い 3 行の高さで固定する */}
