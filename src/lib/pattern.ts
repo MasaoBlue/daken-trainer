@@ -81,7 +81,7 @@ export function normalizePatternSettings(raw: Partial<PatternSettings> | undefin
 // 1 段 = 同時に入力するレーンの組 ("SCR" / "KEY1"〜"KEY7")
 export type PatternRow = string[];
 
-// 一度に表示する段の数の上限 (お手本の欄の高さは、表示段数に関係なくこの段数ぶん)
+// 一度に表示する段の数の上限
 export const PATTERN_MAX_ROWS = 7;
 
 // ---- 時間の決まり -----------------------------------------------------------

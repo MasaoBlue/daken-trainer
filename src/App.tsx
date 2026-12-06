@@ -2728,7 +2728,7 @@ export default function App() {
             }
           }
           ctxRef.current.save();
-          ctxRef.current.translate(0, patternBandH(patternEngine.settings.pitch));
+          ctxRef.current.translate(0, patternBandH(patternEngine));
         }
         drawTimeline(ctxRef.current, channelsRef.current, viewNowMs, nowMs, pb.mode === "live",
           canvasRef.current.width, gridModeRef.current, bpmRef.current,
@@ -2754,7 +2754,7 @@ export default function App() {
           ctxRef.current.restore();
           ctxRef.current.save();
           ctxRef.current.beginPath();
-          ctxRef.current.rect(0, 0, canvasRef.current.width, patternBandH(patternEngine.settings.pitch));
+          ctxRef.current.rect(0, 0, canvasRef.current.width, patternBandH(patternEngine));
           ctxRef.current.clip();
           // 入力履歴をさかのぼっている間は、その時刻に出ていたお手本を出す
           drawPatternGuide(ctxRef.current, patternEngine, orderedLanes, canvasRef.current.width, nowMs,

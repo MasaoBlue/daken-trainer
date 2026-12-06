@@ -10,15 +10,16 @@
 
 import type { LaneDef } from "../types";
 import {
-  PATTERN_MAX_ROWS, PATTERN_DROP_MS, PATTERN_HIT_FX_MS, PATTERN_MISS_FX_MS,
+  PATTERN_DROP_MS, PATTERN_HIT_FX_MS, PATTERN_MISS_FX_MS,
   type PatternEngine,
 } from "./pattern";
 
 // ノーツの厚み (px)。段の間隔は設定 (PatternSettings.pitch) で選ぶ
 const NOTE_H = 8;
 const BOTTOM_PAD = 6;
-// お手本の欄の高さ。段の間隔で決まり、表示する段数には関係しない (最大の段数ぶん)
-export const patternBandH = (pitch: number) => PATTERN_MAX_ROWS * pitch + BOTTOM_PAD + 6;
+// お手本の欄の高さ。表示する段数 × 段の間隔で決まる (案内の文字が入る高さは下回らない)
+const MIN_BAND_H = 28;
+export const patternBandH = (eng: PatternEngine) => Math.max(MIN_BAND_H, eng.visible * eng.settings.pitch + BOTTOM_PAD + 6);
 
 const MISS_COLOR = "#f87171";  // 判定の FAILED / SLOW と同じ赤
 const CLEAR_COLOR = "#4ade80"; // 判定の CLEAR! と同じ緑
@@ -35,7 +36,7 @@ export function drawPatternGuide(
   prompt: string,
 ) {
   const pitch = eng.settings.pitch;
-  const H = patternBandH(pitch);
+  const H = patternBandH(eng);
   ctx.clearRect(0, 0, width, H);
   ctx.fillStyle = "#0b0b0b";
   ctx.fillRect(0, 0, width, H);
