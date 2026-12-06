@@ -41,8 +41,7 @@ pub fn default_config() -> Value {
     json!({
         "version": 1,
         "input": {
-            "keyConfig": {},
-            "phoenixWan": false
+            "keyConfig": {}
         },
         "display": {
             "side": "1P",

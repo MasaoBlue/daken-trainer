@@ -153,7 +153,6 @@ export interface AppConfig {
   version: number;
   input: {
     keyConfig: KeyConfig;
-    phoenixWan: boolean;
   };
   display: {
     side: "1P" | "2P";

@@ -13,7 +13,7 @@ import {
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
-import { Play, ChevronsRight, Settings, FolderOpen, Info, ExternalLink } from "lucide-react";
+import { Play, ChevronsRight, Settings, FolderOpen, Info, ExternalLink, Activity } from "lucide-react";
 import { getVersion } from "@tauri-apps/api/app";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import appIconUrl from "../src-tauri/app-icon.svg";
@@ -44,6 +44,7 @@ import { emphasize } from "@/lib/emphasize";
 import ConstantMode from "./components/ConstantMode";
 import SustainMode from "./components/SustainMode";
 import { ModeSelect } from "./components/ModeSelect";
+import { InputMonitor } from "./components/InputMonitor";
 
 // リポジトリの URL (About に出す) と、起動時の更新の確認
 import { REPO_URL, checkUpdate, type UpdateInfo } from "./lib/update";
@@ -1258,8 +1259,8 @@ export default function App() {
   const [assigningTarget, setAssigningTarget] = useState<string | null>(null);
   const assigningRef    = useRef<string | null>(null);
 
-  // PHOENIX WAN モード (axis 判定方式の切り替え)
-  const [phoenixWan, setPhoenixWan] = useState(false);
+  // 入力チェック (届いている入力をそのまま表示する画面)。About から開く
+  const [showInputMonitor, setShowInputMonitor] = useState(false);
 
   // チャートスケール (linear = ms / log = 音符)
   const [chartScale, setChartScale] = useState<ChartScale>("linear");
@@ -1548,8 +1549,6 @@ export default function App() {
           guideClapOnRef.current = true;
           setGuideClapOn(true);
         }
-        setPhoenixWan(config.input.phoenixWan);
-        invoke("set_phoenix_wan_mode", { enabled: config.input.phoenixWan }).catch(console.error);
         // 既存の設定ファイルには無い項目。未設定なら実測値 (点をつなぐ)
         if (config.display.chartLine === "raw" || config.display.chartLine === "trend") {
           chartLineRef.current = config.display.chartLine;
@@ -3513,12 +3512,23 @@ export default function App() {
             >
               <FolderOpen className="w-3 h-3" /> {t("openConfigDir")}
             </Button>
+            {/* 入力チェック: About を閉じて、入力チェックの画面を開く */}
+            <Button
+              variant="outline"
+              size="sm"
+              className="justify-start text-xs"
+              onClick={() => { setShowAbout(false); setShowInputMonitor(true); }}
+            >
+              <Activity className="w-3 h-3" /> {t("inputCheck")}
+            </Button>
           </div>
           <div className="flex justify-end mt-1">
             <Button variant="outline" size="sm" onClick={() => setShowAbout(false)}>{t("close")}</Button>
           </div>
         </DialogContent>
       </Dialog>
+
+      <InputMonitor open={showInputMonitor} onOpenChange={setShowInputMonitor} t={t} />
 
       {/* 新しいバージョンのお知らせ (起動時に見つかったときだけ出る) */}
       <Dialog open={showUpdate && updateInfo !== null} onOpenChange={setShowUpdate}>
@@ -3668,22 +3678,6 @@ export default function App() {
           <p className="text-sm text-muted-foreground mt-1 text-center">
             {t(assigningTarget ? "bindPrompt" : "bindHelp")}
           </p>
-
-          <div className="flex items-center gap-2 mt-2 border-t border-border pt-2">
-            <Checkbox
-              id="phoenix-wan"
-              checked={phoenixWan}
-              onCheckedChange={(checked) => {
-                const on = !!checked;
-                setPhoenixWan(on);
-                updateConfig("input", { phoenixWan: on });
-                invoke("set_phoenix_wan_mode", { enabled: on }).catch(console.error);
-              }}
-            />
-            <Label htmlFor="phoenix-wan" className="text-xs cursor-pointer">
-              {t("phoenixWan")}
-            </Label>
-          </div>
 
           <div className="flex justify-between mt-1">
             {/* 全クリアは 1 回目では消さず、その場で確認を出す */}
