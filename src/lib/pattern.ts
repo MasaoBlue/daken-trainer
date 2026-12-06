@@ -34,7 +34,7 @@ export interface PatternSettings {
   pitch: number;         // お手本の段と段の間隔 (px)。広いと見分けやすく、詰めると読みにくい
   chordGap: number;      // 同時押しで、最初の入力から最後の入力までに許す時間 (ms)。0 = 制限なし (押している間に入力すればよい)
   includeScr: boolean;   // sight / chord: スクラッチを混ぜるか
-  chordMax: number;      // chord: 同時押しの最大数 (2〜4)
+  chordMax: number;      // chord: 同時押しの最大数 (2〜6)
   classic: ClassicId;    // classic: 形
   classicDir: ClassicDir; // classic: 向き (階段の仲間だけ)
   adjacentCount: number; // classic の adjacent: 同時に押す数 (2〜6)
@@ -49,7 +49,7 @@ export const PATTERN_VISIBLES: ReadonlyArray<number> = [1, 2, 3, 4, 5, 6, 7];
 export const PATTERN_PITCHES: ReadonlyArray<number> = [12, 16, 20, 28, 36];
 // 0 は制限なし
 export const PATTERN_CHORD_GAPS: ReadonlyArray<number> = [50, 100, 200, 500, 0];
-export const PATTERN_CHORD_MAXES: ReadonlyArray<number> = [2, 3, 4];
+export const PATTERN_CHORD_MAXES: ReadonlyArray<number> = [2, 3, 4, 5, 6];
 
 export const PATTERN_DEFAULTS: PatternSettings = {
   kind: "sight", sightCount: 7, sightSets: 0, streamCount: 20, visible: 3, pitch: 20, chordGap: 0, includeScr: false, chordMax: 2,

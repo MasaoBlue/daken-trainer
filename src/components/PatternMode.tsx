@@ -149,7 +149,7 @@ export default function PatternMode({
           {settings.kind === "chord" && row(t("patChordMax"), (
             <Segmented
               options={PATTERN_CHORD_MAXES} value={settings.chordMax} disabled={locked}
-              onChange={(chordMax) => set({ chordMax })} className="w-[84px]"
+              onChange={(chordMax) => set({ chordMax })} className="w-[90px]"
             />
           ))}
           {settings.kind === "classic" && row(t("patShape"),
