@@ -10,12 +10,11 @@ import {
   type PatternEngine,
 } from "./pattern";
 
-// 段の間隔とノーツの厚み (px)。縦に目を動かさずに済むよう、間隔は詰める
-export const PATTERN_ROW_PITCH = 20;
+// ノーツの厚み (px)。段の間隔は設定 (PatternSettings.pitch) で選ぶ
 const NOTE_H = 8;
 const BOTTOM_PAD = 6;
-// お手本の欄の高さ。表示する段数に関係なく一定 (最大の段数ぶん)
-export const PATTERN_BAND_H = PATTERN_MAX_ROWS * PATTERN_ROW_PITCH + BOTTOM_PAD + 6;
+// お手本の欄の高さ。段の間隔で決まり、表示する段数には関係しない (最大の段数ぶん)
+export const patternBandH = (pitch: number) => PATTERN_MAX_ROWS * pitch + BOTTOM_PAD + 6;
 
 const MISS_COLOR = "#f87171";  // 判定の FAILED / SLOW と同じ赤
 const CLEAR_COLOR = "#4ade80"; // 判定の CLEAR! と同じ緑
@@ -29,7 +28,8 @@ export function drawPatternGuide(
   // 譜面を出していない間に出す案内 (「入力で開始」)
   prompt: string,
 ) {
-  const H = PATTERN_BAND_H;
+  const pitch = eng.settings.pitch;
+  const H = patternBandH(pitch);
   ctx.clearRect(0, 0, width, H);
   ctx.fillStyle = "#0b0b0b";
   ctx.fillRect(0, 0, width, H);
@@ -75,11 +75,11 @@ export function drawPatternGuide(
   } else {
     // 上の段が下りてくる動き: 段が消えた直後は 1 段ぶん上から始めて、元の位置まで下ろす
     const hitAge = eng.hitFx ? now - eng.hitFx.at : Infinity;
-    const drop = hitAge < PATTERN_DROP_MS ? PATTERN_ROW_PITCH * (1 - hitAge / PATTERN_DROP_MS) : 0;
+    const drop = hitAge < PATTERN_DROP_MS ? pitch * (1 - hitAge / PATTERN_DROP_MS) : 0;
     const visible = eng.visible;
     for (let j = Math.min(visible, eng.rows.length - eng.index) - 1; j >= 0; j--) {
       const row = eng.rows[eng.index + j];
-      const yBottom = baseY - j * PATTERN_ROW_PITCH - drop;
+      const yBottom = baseY - j * pitch - drop;
       // 次に入力する段 (一番下) だけを明るく、その上は少し暗くする
       const dim = eng.phase === "done" ? 0.45 : j === 0 ? 1 : 0.6;
       for (const id of row) {

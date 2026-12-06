@@ -12,7 +12,7 @@ import { emphasize } from "@/lib/emphasize";
 import type { TFn, TextKey } from "@/lib/i18n";
 import {
   CLASSIC_DIRS, CLASSIC_IDS, PATTERN_ADJACENT_COUNTS, PATTERN_CHORD_MAXES, PATTERN_KINDS, PATTERN_SIGHT_COUNTS,
-  PATTERN_SIGHT_SETS, PATTERN_STREAM_COUNTS, PATTERN_VISIBLES, classicHasDir, patternGoal,
+  PATTERN_PITCHES, PATTERN_SIGHT_SETS, PATTERN_STREAM_COUNTS, PATTERN_VISIBLES, classicHasDir, patternGoal,
   type ClassicDir, type ClassicId, type PatternEngine, type PatternKind, type PatternSettings,
 } from "@/lib/pattern";
 
@@ -133,8 +133,8 @@ export default function PatternMode({
         {/* 種類 */}
         {row(t("patKind"), smallSelect(settings.kind, PATTERN_KINDS, k => t(KIND_LABELS[k]), kind => set({ kind }), "w-[96px]"))}
 
-        {/* 種類ごとの設定。行数は種類で変わるので、一番多い種類 (定番の形の隣接同時 = 5 行) の高さで固定する */}
-        <div className="h-[156px] flex flex-col gap-1">
+        {/* 種類ごとの設定。行数は種類で変わるので、一番多い種類 (定番の形の隣接同時 = 6 行) の高さで固定する */}
+        <div className="h-[188px] flex flex-col gap-1">
           {settings.kind === "sight" && row(t("patNotes"), (
             <Segmented
               options={PATTERN_SIGHT_COUNTS} value={settings.sightCount} disabled={locked}
@@ -170,12 +170,11 @@ export default function PatternMode({
           )}
           {stream && row(t("patRows"),
             smallSelect(settings.streamCount, PATTERN_STREAM_COUNTS, countLabel, streamCount => set({ streamCount })))}
-          {stream && row(t("patVisible"), (
-            <Segmented
-              options={PATTERN_VISIBLES} value={settings.visible} disabled={locked}
-              onChange={(visible) => set({ visible })} className="w-[84px]"
-            />
-          ))}
+          {stream && row(t("patVisible"),
+            smallSelect(settings.visible, PATTERN_VISIBLES, n => String(n), visible => set({ visible })))}
+          {/* お手本の段と段の間隔。広いと見分けやすく、詰めると読みにくい */}
+          {row(t("patPitch"),
+            smallSelect(settings.pitch, PATTERN_PITCHES, n => `${n}px`, pitch => set({ pitch })))}
         </div>
 
         {/* 目的: 今の設定で何をすればよいか。行数は種類で変わるので、一番多い 3 行の高さで固定する */}

@@ -30,7 +30,8 @@ export interface PatternSettings {
   sightCount: number;    // sight: 1 回に出すノーツの数 (全部を一度に表示する)
   sightSets: number;     // sight: 譜面を何回続けるか (0 = 無限)
   streamCount: number;   // sight 以外: 入力する段の数 (0 = 無限)
-  visible: number;       // sight 以外: 一度に見せる段の数 (1〜3)
+  visible: number;       // sight 以外: 一度に見せる段の数 (1〜7)
+  pitch: number;         // お手本の段と段の間隔 (px)。広いと見分けやすく、詰めると読みにくい
   includeScr: boolean;   // sight / chord: スクラッチを混ぜるか
   chordMax: number;      // chord: 同時押しの最大数 (2〜4)
   classic: ClassicId;    // classic: 形
@@ -43,11 +44,12 @@ export const PATTERN_SIGHT_COUNTS: ReadonlyArray<number> = [5, 7];
 export const PATTERN_SIGHT_SETS: ReadonlyArray<number> = [1, 3, 5, 10, 0];
 export const PATTERN_STREAM_COUNTS: ReadonlyArray<number> = [10, 20, 30, 50, 0];
 export const PATTERN_ADJACENT_COUNTS: ReadonlyArray<number> = [2, 3, 4, 5, 6];
-export const PATTERN_VISIBLES: ReadonlyArray<number> = [1, 2, 3];
+export const PATTERN_VISIBLES: ReadonlyArray<number> = [1, 2, 3, 4, 5, 6, 7];
+export const PATTERN_PITCHES: ReadonlyArray<number> = [12, 16, 20, 28, 36];
 export const PATTERN_CHORD_MAXES: ReadonlyArray<number> = [2, 3, 4];
 
 export const PATTERN_DEFAULTS: PatternSettings = {
-  kind: "sight", sightCount: 7, sightSets: 0, streamCount: 20, visible: 3, includeScr: false, chordMax: 2,
+  kind: "sight", sightCount: 7, sightSets: 0, streamCount: 20, visible: 3, pitch: 20, includeScr: false, chordMax: 2,
   classic: "stairs", classicDir: "up", adjacentCount: 2,
 };
 
@@ -62,6 +64,7 @@ export function normalizePatternSettings(raw: Partial<PatternSettings> | undefin
     sightSets: pick(raw?.sightSets, PATTERN_SIGHT_SETS, d.sightSets),
     streamCount: pick(raw?.streamCount, PATTERN_STREAM_COUNTS, d.streamCount),
     visible: pick(raw?.visible, PATTERN_VISIBLES, d.visible),
+    pitch: pick(raw?.pitch, PATTERN_PITCHES, d.pitch),
     includeScr: typeof raw?.includeScr === "boolean" ? raw.includeScr : d.includeScr,
     chordMax: pick(raw?.chordMax, PATTERN_CHORD_MAXES, d.chordMax),
     classic: pick(raw?.classic, CLASSIC_IDS, d.classic),
@@ -73,7 +76,7 @@ export function normalizePatternSettings(raw: Partial<PatternSettings> | undefin
 // 1 段 = 同時に入力するレーンの組 ("SCR" / "KEY1"〜"KEY7")
 export type PatternRow = string[];
 
-// 一度に表示する段の数の上限 (お手本の欄の高さはこの段数ぶんで固定)
+// 一度に表示する段の数の上限 (お手本の欄の高さは、表示段数に関係なくこの段数ぶん)
 export const PATTERN_MAX_ROWS = 7;
 
 // ---- 時間の決まり -----------------------------------------------------------

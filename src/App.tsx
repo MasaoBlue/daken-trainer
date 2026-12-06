@@ -49,7 +49,7 @@ import PatternMode from "./components/PatternMode";
 import VideoPanel, { VIDEO_W } from "./components/VideoPanel";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { PatternEngine, PATTERN_DEFAULTS, normalizePatternSettings, type PatternSettings } from "./lib/pattern";
-import { drawPatternGuide, PATTERN_BAND_H } from "./lib/patternDraw";
+import { drawPatternGuide, patternBandH } from "./lib/patternDraw";
 import { InputMonitor } from "./components/InputMonitor";
 
 // リポジトリの URL (About に出す) と、起動時の更新の確認
@@ -2699,7 +2699,7 @@ export default function App() {
         if (patternOn) {
           patternEngine.tick(nowMs);
           ctxRef.current.save();
-          ctxRef.current.translate(0, PATTERN_BAND_H);
+          ctxRef.current.translate(0, patternBandH(patternEngine.settings.pitch));
         }
         drawTimeline(ctxRef.current, channelsRef.current, viewNowMs, nowMs, pb.mode === "live",
           canvasRef.current.width, gridModeRef.current, bpmRef.current,
@@ -2715,7 +2715,7 @@ export default function App() {
           ctxRef.current.restore();
           ctxRef.current.save();
           ctxRef.current.beginPath();
-          ctxRef.current.rect(0, 0, canvasRef.current.width, PATTERN_BAND_H);
+          ctxRef.current.rect(0, 0, canvasRef.current.width, patternBandH(patternEngine.settings.pitch));
           ctxRef.current.clip();
           drawPatternGuide(ctxRef.current, patternEngine, orderedLanes, canvasRef.current.width, nowMs, patternPromptRef.current);
           ctxRef.current.restore();
