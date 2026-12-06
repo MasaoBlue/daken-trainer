@@ -28,8 +28,11 @@ rodio = { version = "0.20", features = ["mp3"] }
 windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Devices_HumanInterfaceDevice",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_UI_Input",
     "Win32_UI_WindowsAndMessaging",
     "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
 ] }
 
