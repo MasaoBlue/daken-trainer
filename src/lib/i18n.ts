@@ -205,6 +205,7 @@ const ja = {
   scrPull: "引き",
   // 一括設定 (キー設定)。押してからコントローラーを操作すると、その機器のボタン 1〜7 と X 軸をまとめて割り当てる
   // スクラッチの左右の入れ替えと、鍵盤の順番入力 (キー設定)
+  startButton: "スタート",
   scrSwap: "左右入れ替え",
   seqBind: "1〜7 を順番に設定",
   seqPrompt: "{n} 鍵のボタンを入力してください",
@@ -396,6 +397,7 @@ const en: Record<TextKey, string> = {
   unbound: "Not set",
   scrPush: "Push",
   scrPull: "Pull",
+  startButton: "Start",
   scrSwap: "Swap left and right",
   seqBind: "Set 1 to 7 in order",
   seqPrompt: "Press the button for key {n}",

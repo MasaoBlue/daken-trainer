@@ -354,6 +354,26 @@ export class PatternEngine {
   // 間違えて終わったときの、その時刻 (それ以外は null)
   get failedAt() { return this.phase === "done" && this.fail ? this.fail.at : null; }
 
+  // ---- お手本をさかのぼるときの位置 ----
+  // 位置 p は「p 段を入力し終えた状態」。間違えて終わったときは、その状態を最後の位置 (入力し終えた段の数 + 1) とする
+  get maxRowPos() { return this.log.length + (this.fail ? 1 : 0); }
+  // 時刻 T の時点の位置
+  rowPosAt(T: number) {
+    if (this.fail && T >= this.fail.at) return this.log.length + 1;
+    let k = 0;
+    while (k < this.log.length && this.log[k].at <= T) k++;
+    return k;
+  }
+  // 位置 p を表示するときの時刻。入力履歴にその段の入力が見えるよう、入力し終えた少しあとにする
+  // (次の段をすぐに入力し終えているときは、その手前まで)
+  timeOfRowPos(p: number) {
+    if (p <= 0 || this.log.length === 0 && !this.fail) return this.revealAt;
+    if (p > this.log.length) return (this.fail ? this.fail.at : this.log[this.log.length - 1].at) + PATTERN_FREEZE_DELAY_MS;
+    const at = this.log[p - 1].at;
+    const nextAt = p < this.log.length ? this.log[p].at : this.fail ? this.fail.at : Infinity;
+    return at + Math.min(PATTERN_FREEZE_DELAY_MS, (nextAt - at) / 2);
+  }
+
   // 時刻 T の時点で出ていたお手本 (下から順) を返す。入力履歴をさかのぼったときと、結果の表示に使う。
   // 間違えて終わったあとの時刻なら、間違えた段を一番下にして fail を付ける
   viewAt(T: number): { rows: PatternRow[]; fail: PatternFail | null } {

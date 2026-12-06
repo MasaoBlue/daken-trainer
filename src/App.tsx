@@ -187,6 +187,9 @@ function firstSpanFrom(spans: Span[], t: number): number {
   return lo;
 }
 
+// スタートボタン + スクラッチでお手本を動かすとき、1 段動かす間隔
+const PATTERN_SCROLL_STEP_MS = 70;
+
 // 赤い枠で囲むノーツを探すとき、指定の時刻よりこの時間だけ後に始まったノーツまで含める
 const FRAME_SLACK_MS = 30;
 
@@ -1461,6 +1464,24 @@ export default function App() {
   const patternEngine = patternEngineRef.current;
   // Pattern で間違えて終わったとき、入力履歴のレーンを止めた「間違えた時刻」(同じ終わりで 2 度止めないため)
   const patternFrozenAtRef = useRef<number | null>(null);
+  // スタートボタンを押している間 true (押しながらスクラッチを回すと、Pattern のお手本をさかのぼる)
+  const startHeldRef = useRef(false);
+  const patternScrollAtRef = useRef(-Infinity);
+  // お手本の欄をドラッグしている間の、開始位置
+  const guideDragRef = useRef<{ startY: number; startPos: number } | null>(null);
+  // Pattern のお手本を、段の単位でさかのぼる / 進める。入力履歴も、その段を入力した時刻へ一緒に動かす。
+  // to には、今の位置 (入力し終えた段の数) から次の位置を返す関数を渡す
+  const scrollPatternRow = (to: (pos: number) => number) => {
+    const eng = patternEngine;
+    if (eng.phase === "ready" || eng.phase === "countdown") return;
+    const nowMs = performance.now() - startRef.current;
+    const pb = playbackRef.current;
+    const cur = pb.mode === "live" ? nowMs : pb.mode === "playing" ? pb.viewMs + (nowMs - pb.startedAt) : pb.viewMs;
+    const pos = Math.max(0, Math.min(eng.maxRowPos, to(eng.rowPosAt(cur))));
+    if (pausedMaxMsRef.current === null) pausedMaxMsRef.current = nowMs;
+    playbackRef.current = { mode: "paused", viewMs: Math.min(nowMs, eng.timeOfRowPos(pos)), startedAt: 0 };
+    setMode("paused");
+  };
   // 動画と見比べる (Free)。欄を出している間はウィンドウの幅を広げる
   const [videoSettings, setVideoSettings] = useState<VideoSettings>(VIDEO_DEFAULTS);
   const showVideo = appMode === "free" && videoSettings.on;
@@ -2117,6 +2138,8 @@ export default function App() {
         if (!document.hasFocus()) return;
         if (ev.kind === "ButtonUp") return;
         const target = assigningRef.current;
+        // スタートボタンにはボタンだけを割り当てる (軸は受け付けない)
+        if (target === "START" && ev.kind !== "ButtonDown") return;
         // 鍵盤の順番入力の間: ボタンだけを受け付ける (スクラッチの軸は無視)。
         // この順番入力の中で既に使ったボタンも無視する (押し間違いや二重反応で、前のレーンが外れないように)
         const seq = seqRef.current;
@@ -2176,6 +2199,22 @@ export default function App() {
         else if (ev.kind === "ButtonUp") dialogHeldRef.current.delete(lane);
         else dialogAxisRef.current = { lane, at: performance.now() };
         if (ev.kind !== "ButtonUp") return;
+      }
+
+      // スタートボタンは練習の入力にしない。押しているかどうかだけを覚える
+      if (resolved.laneId === "START") {
+        if (ev.kind !== "AxisMove") startHeldRef.current = ev.kind === "ButtonDown";
+        return;
+      }
+      // Pattern: スタートボタンを押しながらスクラッチを回すと、お手本を 1 段ずつさかのぼる / 進める
+      // (↶ で過去へ、↷ で先へ)。回している間、一定の間隔で 1 段ずつ動かす。この間の皿は練習の入力にしない
+      if (startHeldRef.current && appModeRef.current === "pattern" && resolved.laneId === "SCR" && ev.kind === "AxisMove") {
+        if (nowJs - patternScrollAtRef.current >= PATTERN_SCROLL_STEP_MS) {
+          patternScrollAtRef.current = nowJs;
+          const d = resolved.direction === 1 ? 1 : -1;
+          scrollPatternRow(pos => pos + d);
+        }
+        return;
       }
 
       // 過去を表示している (停止 / 再生) 間に入力が来たら、ライブ表示に戻す。
@@ -2874,8 +2913,14 @@ export default function App() {
       playbackRef.current = { mode: "paused", viewMs: Math.max(0, viewMs), startedAt: 0 };
       setMode("paused");
     };
+    // Pattern のお手本の欄の上か (お手本が出ているときだけ)
+    const onGuide = (e: MouseEvent) =>
+      appModeRef.current === "pattern" && patternEngine.phase !== "ready" && patternEngine.phase !== "countdown"
+      && e.clientY - canvas.getBoundingClientRect().top < patternBandH(patternEngine);
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
+      // お手本の欄の上では、お手本を 1 段ずつ動かす
+      if (onGuide(e)) { scrollPatternRow(pos => pos + (e.deltaY > 0 ? 1 : -1)); return; }
       const nowMs = performance.now() - startRef.current;
       const pb = playbackRef.current;
       const cur = pb.mode === "live" ? nowMs : pb.mode === "playing" ? pb.viewMs + (nowMs - pb.startedAt) : pb.viewMs;
@@ -2892,16 +2937,28 @@ export default function App() {
       const nowMs = performance.now() - startRef.current;
       const pb = playbackRef.current;
       const cur = pb.mode === "live" ? nowMs : pb.mode === "playing" ? pb.viewMs + (nowMs - pb.startedAt) : pb.viewMs;
+      // お手本の欄をつかんだら、お手本を段の単位で動かす (下へ引くと先の段が下りてくる)
+      if (onGuide(e)) {
+        guideDragRef.current = { startY: e.clientY, startPos: patternEngine.rowPosAt(cur) };
+        scrollPatternRow(pos => pos);
+        return;
+      }
       dragRef.current = { startY: e.clientY, startViewMs: cur };
       pause(cur);
     };
     const onMouseMove = (e: MouseEvent) => {
+      const g = guideDragRef.current;
+      if (g) {
+        const rows = Math.round((e.clientY - g.startY) / patternEngine.settings.pitch);
+        scrollPatternRow(() => g.startPos + rows);
+        return;
+      }
       if (!dragRef.current) return;
       const nowMs = performance.now() - startRef.current;
       const dy = e.clientY - dragRef.current.startY;
       playbackRef.current.viewMs = Math.max(0, Math.min(dragRef.current.startViewMs + dy * getMsPerPx() * 3, nowMs));
     };
-    const onMouseUp = () => { dragRef.current = null; };
+    const onMouseUp = () => { dragRef.current = null; guideDragRef.current = null; };
     // グラフのレーンのノーツにマウスを乗せたら、グラフの同じ点に注目させる
     const onHover = (e: MouseEvent) => {
       if (dragRef.current) return;
@@ -4215,6 +4272,31 @@ export default function App() {
                   );
                 })}
               </div>
+              {/* スタートボタン。練習の入力にはならない (Pattern で、押しながらスクラッチを回すとお手本をさかのぼる) */}
+              {(() => {
+                const isAssigning = assigningTarget === "START";
+                const hasBinding  = !!keyConfig.START;
+                return (
+                  <div
+                    onClick={() => startAssigning("START")}
+                    onContextMenu={(e) => { e.preventDefault(); clearBinding("START"); }}
+                    className={cn(
+                      bindSlotClass(isAssigning, hasBinding, assigningTarget !== null && !isAssigning, activeLanes.has("START")),
+                      "flex-row h-9 rounded gap-2 px-2 mt-1",
+                    )}
+                    data-bind-tile title={t("bindHint")}
+                  >
+                    <span className="font-bold text-xs text-[#9a9aa2]">{t("startButton")}</span>
+                    <span className={cn(
+                      "text-xs",
+                      hasBinding && "rounded-sm bg-black border border-white/25 px-0.5 py-px text-white",
+                      isAssigning && !hasBinding && "motion-safe:animate-pulse",
+                    )}>
+                      {hasBinding ? bindingLabel(keyConfig.START) : t(isAssigning ? "bindWaiting" : "unbound")}
+                    </span>
+                  </div>
+                );
+              })()}
             </div>
           </div>
 
