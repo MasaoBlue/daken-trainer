@@ -6,7 +6,7 @@
 //
 // 入力履歴をさかのぼっている間と、結果が出ている間は、その時刻に出ていたお手本を動きなしで出す。
 // 間違えて終わったあとの時刻では、間違えた段を一番下に出して「正解と実際」を示す:
-//   押せたレーン = ノーツ + 白い枠 / 足りなかったレーン = ノーツ + 赤い枠 / その段に無いのに押したレーン = 赤いノーツ
+//   押せたレーン = ノーツ + 緑の枠 / 足りなかったレーン = ノーツ + 赤い枠 / その段に無いのに押したレーン = 赤いノーツ
 
 import type { LaneDef } from "../types";
 import {
@@ -22,7 +22,7 @@ const MIN_BAND_H = 28;
 export const patternBandH = (eng: PatternEngine) => Math.max(MIN_BAND_H, eng.visible * eng.settings.pitch + BOTTOM_PAD + 6);
 
 const MISS_COLOR = "#f87171";  // 判定の FAILED / SLOW と同じ赤
-const CLEAR_COLOR = "#4ade80"; // 判定の CLEAR! と同じ緑
+const CLEAR_COLOR = "#4ade80"; // 判定の CLEAR! と同じ緑 (押せたレーンの枠にも使う)
 
 export function drawPatternGuide(
   ctx: CanvasRenderingContext2D,
@@ -85,9 +85,10 @@ export function drawPatternGuide(
         ctx.fillStyle = r.color;
         ctx.fillRect(r.x, r.y, r.w, r.h);
         ctx.globalAlpha = 1;
-        // 押せたレーンは白い枠、足りなかったレーンは赤い枠で囲む (お手本のノーツは残す)
+        // 押せたレーンは緑の枠、足りなかったレーンは赤い枠で囲む (お手本のノーツは残す)。
+        // 白鍵のノーツと見分けがつくよう、枠は白にしない
         if (hit || (marked && fail.kind === "short")) {
-          ctx.strokeStyle = hit ? "#fff" : MISS_COLOR; ctx.lineWidth = 2;
+          ctx.strokeStyle = hit ? CLEAR_COLOR : MISS_COLOR; ctx.lineWidth = 2;
           ctx.strokeRect(r.x - 1, r.y - 1, r.w + 2, r.h + 2);
         }
       }
@@ -132,10 +133,10 @@ export function drawPatternGuide(
         ctx.globalAlpha = dim;
         ctx.fillStyle = r.color;
         ctx.fillRect(r.x, r.y, r.w, r.h);
-        // 同時押しの途中: もう入力したレーンは白い枠で示す
+        // 同時押しの途中: もう入力したレーンは緑の枠で示す
         if (j === 0 && eng.pressed.has(id)) {
           ctx.globalAlpha = 1;
-          ctx.strokeStyle = "#fff"; ctx.lineWidth = 2;
+          ctx.strokeStyle = CLEAR_COLOR; ctx.lineWidth = 2;
           ctx.strokeRect(r.x - 1, r.y - 1, r.w + 2, r.h + 2);
         }
       }
