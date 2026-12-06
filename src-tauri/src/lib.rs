@@ -1,17 +1,28 @@
-use gilrs::{Axis, EventType};
+mod storage;
+
 use rodio::{Decoder, OutputStream, Sink, Source};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io::Cursor;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, OnceLock};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_opener::OpenerExt;
 
 // clap.mp3 をコンパイル時にバイナリ埋め込み
 static CLAP_MP3: &[u8] = include_bytes!("../assets/clap.mp3");
 
 // フロントエンドから play_clap コマンド経由で使うグローバル送信端
 static AUDIO_TX: OnceLock<mpsc::SyncSender<f32>> = OnceLock::new();
+
+// 入力の時刻 (t) の基準。フロントエンドは now_ms で自分の時計とのずれを測り、t を自分の時刻に直す
+static EPOCH: OnceLock<Instant> = OnceLock::new();
+
+// 入力チェックの画面を開いている間だけ true。コントローラーのレポートの中身を、そのままフロントへ送る
+static INPUT_MONITOR: AtomicBool = AtomicBool::new(false);
+// 入力チェックを開くたびに増やす。機器ごとに「今回の分をもう送ったか」を見分けるのに使う
+static INPUT_MONITOR_GEN: AtomicU32 = AtomicU32::new(0);
 
 // ---- 音再生 (専用スレッド1本、スレッド増殖なし) ---------------------------
 
@@ -40,29 +51,90 @@ fn spawn_audio_thread() -> mpsc::SyncSender<f32> {
 #[derive(Clone, Serialize)]
 #[serde(tag = "kind")]
 enum InputEvent {
-    ButtonDown { source: String, id: String, t: f64 },
-    ButtonUp   { source: String, id: String, t: f64 },
-    AxisMove   { source: String, id: String, direction: i8, value: f32, t: f64 },
+    // dev: コントローラーの機器の ID (device_key)。キーボードは空文字
+    ButtonDown { source: String, dev: String, id: String, t: f64 },
+    ButtonUp   { source: String, dev: String, id: String, t: f64 },
+    AxisMove   { source: String, dev: String, id: String, direction: i8, value: f32, t: f64 },
 }
 
-// ---- キーボードリスナー (Windows RawInput 直接実装) -----------------------
+// つながっているコントローラー 1 台 (list_controllers の結果)
+#[derive(Clone, Serialize)]
+pub struct ControllerInfo {
+    key: String,  // 機器の ID (device_key)
+    vid: u32,
+    pid: u32,
+    name: String, // 製品名 (取れなければ空)
+}
+
+// 入力チェック用: コントローラー 1 台の、今の状態 ("input-monitor" イベント)
+#[derive(Clone, Serialize)]
+struct MonitorAxis {
+    name: String,
+    raw: i64,  // 機器が報告した値そのまま
+    min: i32,  // 機器が申告している範囲
+    max: i32,
+    bits: u16, // 値のビット幅
+    dir: i8,   // このレポートでアプリが判定した向き (+1 / -1 / 0 = 判定なし)
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MonitorReport {
+    device: String, // 機器を見分ける ID (デバイスハンドル)
+    name: String,   // 製品名 (取れなければ空)
+    vid: u32,
+    pid: u32,
+    button_max: u16,   // ボタン番号の最大
+    buttons: Vec<u16>, // 押されているボタンの番号
+    hat: Option<i32>,  // 十字キーの生の値 (無ければ None)
+    hat_mask: u8,      // 十字キーの向き (ビットの並びは ↑ → ↓ ←)
+    axes: Vec<MonitorAxis>,
+    t: f64,
+}
+
+// ---- 入力リスナー (Windows Raw Input 直接実装) -----------------------------
 //
-// multiinput 0.1.0 には VecDeque の無制限成長・ハンドルリークが確認されたため
-// windows クレートで WM_INPUT を直接受け取る hidden window 方式に置き換え。
-// イベントはメッセージループで処理するため外部キューへの蓄積がない。
+// キーボードもコントローラーも、hidden window で WM_INPUT を直接受け取る。
+// イベントはメッセージループで処理し、届いた瞬間に時刻 (t) を付ける。
+//
+// - キーボード: multiinput 0.1.0 には VecDeque の無制限成長・ハンドルリークが確認されたため、
+//   windows クレートで直接受け取る方式にしている。
+// - コントローラー: 以前は gilrs を使っていたが、gilrs は Windows では 8ms ごとに状態を読んで
+//   差分をイベントにする方式で、入力の時刻が 8ms 刻みになり、その間の短い入力は取りこぼす。
+//   Raw Input なら機器が報告した瞬間に届くので、刻みは機器の報告の周期だけになる。
+//   HID のレポートは HidP_* で読む (ボタン = Button ページの usage、軸 = Generic Desktop の X〜Wheel、
+//   十字キー = Hat switch)。
+//
+// 時刻の精度の限界: 機器 (キーボード / コントローラー) がどの周期で報告するかは機器しだい。
+// アプリ側ではそれより細かくはならない。
 
 #[cfg(windows)]
-mod raw_keyboard {
+mod raw_input {
     use super::*;
-    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use std::cell::RefCell;
+    use windows::Win32::Devices::HumanInterfaceDevice::{
+        HidP_GetButtonCaps, HidP_GetCaps, HidP_GetUsageValue, HidP_GetUsages, HidP_GetValueCaps,
+        HidD_GetProductString, HidP_Input, HIDP_BUTTON_CAPS, HIDP_CAPS, HIDP_STATUS_SUCCESS,
+        HIDP_VALUE_CAPS, PHIDP_PREPARSED_DATA,
+    };
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Registry::{
+        RegGetValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
+    };
     use windows::Win32::UI::Input::{
-        GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT,
-        RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK, RID_INPUT, RIM_TYPEKEYBOARD,
+        GetRawInputData, GetRawInputDeviceInfoW, GetRawInputDeviceList, RegisterRawInputDevices,
+        HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTDEVICELIST, RAWINPUTHEADER, RIDEV_DEVNOTIFY,
+        RIDEV_INPUTSINK, RIDI_DEVICEINFO, RIDI_DEVICENAME, RIDI_PREPARSEDDATA, RID_DEVICE_INFO,
+        RID_INPUT, RIM_TYPEHID, RIM_TYPEKEYBOARD,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, PostQuitMessage,
-        RegisterClassW, CS_HREDRAW, CS_VREDRAW, MSG, WM_DESTROY, WM_INPUT, WNDCLASSW,
+        RegisterClassW, CS_HREDRAW, CS_VREDRAW, MSG, WM_DESTROY, WM_INPUT,
+        WM_INPUT_DEVICE_CHANGE, WNDCLASSW,
         WS_OVERLAPPEDWINDOW,
     };
 
@@ -70,8 +142,495 @@ mod raw_keyboard {
     const RI_KEY_MAKE:  u16 = 0x00; // key down
     const RI_KEY_BREAK: u16 = 0x01; // key up
 
-    // スレッド間でコールバックに渡すためグローバルに持つ
-    static mut CALLBACK: Option<Box<dyn Fn(u16, bool) + Send + Sync>> = None;
+    // HID usage
+    const PAGE_GENERIC_DESKTOP: u16 = 0x01;
+    const PAGE_BUTTON: u16 = 0x09;
+    const USAGE_HAT: u16 = 0x39;
+    // 受け取るコントローラーの種類: ジョイスティック (0x04) / ゲームパッド (0x05) / 多軸コントローラー (0x08)
+    const CONTROLLER_USAGES: [u16; 3] = [0x04, 0x05, 0x08];
+    // WM_INPUT_DEVICE_CHANGE の wparam: 機器が外された
+    const GIDC_REMOVAL: usize = 2;
+    // 十字キー (Hat switch) の向き。ビットの並びは ↑ → ↓ ←
+    const HAT_NAMES: [&str; 4] = ["↑", "→", "↓", "←"];
+
+    // コントローラーの軸 1 本
+    struct HidAxis {
+        usage: u16,
+        min: i32,
+        max: i32,
+        bits: u16,
+        prev: Option<f32>, // 前回の値 (-1.0〜1.0)
+        raw: i64,          // 最後に読んだ生の値 (入力チェック用)
+        dir: i8,           // 最後のレポートで判定した向き (入力チェック用)
+    }
+
+    // コントローラー 1 台ぶんの、レポートの読み方と前回の状態
+    struct HidDevice {
+        // HidP_* に渡す preparsed data (アラインメントのため u64 で確保)
+        preparsed: Vec<u64>,
+        has_buttons: bool,
+        axes: Vec<HidAxis>,
+        // Hat switch の値の範囲 (無ければ None)
+        hat: Option<(i32, i32)>,
+        pressed: Vec<u16>, // 押されているボタンの usage
+        hat_mask: u8,      // 押されている十字キー (HAT_NAMES のビット)
+        // ---- ここから下は入力チェック用 ----
+        id: String,   // 機器の ID (device_key)。イベントの dev と、入力チェックの device に使う
+        name: String, // 製品名 (取れなければ空)
+        vid: u32,
+        pid: u32,
+        button_max: u16,
+        hat_raw: Option<i32>,
+        // 最後に送った状態と、そのときの INPUT_MONITOR_GEN。変化したときだけ送るために覚えておく
+        monitor_gen: u32,
+        monitor_last: Option<(Vec<u16>, Option<i32>, Vec<i64>)>,
+    }
+
+    struct Ctx {
+        app: AppHandle,
+        epoch: Instant,
+        // デバイスハンドル → 読み方。読めなかったデバイスは None を覚えて、毎回調べ直さない
+        devices: HashMap<isize, Option<HidDevice>>,
+    }
+
+    // メッセージループのスレッドだけが触る
+    thread_local! {
+        static CTX: RefCell<Option<Ctx>> = const { RefCell::new(None) };
+    }
+
+    // 機器の製品名 (その 1)。Windows が機器をつないだときに覚えた名前を、ジョイスティック用のレジストリから読む。
+    // 機器に直接聞く方法 (product_name) には答えない機器があるので、こちらを先に試す
+    // (例: beatmania IIDX controller premium model は、聞いても失敗する)
+    unsafe fn registry_name(vid: u32, pid: u32) -> Option<String> {
+        if vid == 0 && pid == 0 {
+            return None;
+        }
+        let key: Vec<u16> = format!(
+            "System\\CurrentControlSet\\Control\\MediaProperties\\PrivateProperties\\Joystick\\OEM\\VID_{:04X}&PID_{:04X}\0",
+            vid, pid,
+        ).encode_utf16().collect();
+        let value: Vec<u16> = "OEMName\0".encode_utf16().collect();
+        for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+            let mut buf = [0u16; 256];
+            let mut size = (buf.len() * 2) as u32;
+            let res = RegGetValueW(
+                root,
+                windows::core::PCWSTR(key.as_ptr()),
+                windows::core::PCWSTR(value.as_ptr()),
+                RRF_RT_REG_SZ,
+                None,
+                Some(buf.as_mut_ptr() as *mut _),
+                Some(&mut size),
+            );
+            if res.is_ok() {
+                let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                let name = String::from_utf16_lossy(&buf[..end]).trim().to_string();
+                if !name.is_empty() {
+                    return Some(name);
+                }
+            }
+        }
+        None
+    }
+
+    // デバイスのパス (0 終端の UTF-16)。例: \\?\HID#VID_1CCF&PID_8048#8&28e9b677&0&0000#{4d1e55b2-...}
+    unsafe fn device_path(h: HANDLE) -> Option<Vec<u16>> {
+        let mut len: u32 = 0;
+        GetRawInputDeviceInfoW(Some(h), RIDI_DEVICENAME, None, &mut len);
+        if len == 0 {
+            return None;
+        }
+        // RIDI_DEVICENAME のサイズは文字数
+        let mut path = vec![0u16; len as usize + 1];
+        let got = GetRawInputDeviceInfoW(Some(h), RIDI_DEVICENAME, Some(path.as_mut_ptr() as *mut _), &mut len);
+        if got == 0 || got == u32::MAX {
+            return None;
+        }
+        Some(path)
+    }
+
+    // 機器の ID。同じ機種が 2 台あっても別の値になり、アプリや PC を再起動しても変わらない。
+    // デバイスのパスのうち、機種 (VID / PID) と個体の番号の部分を使う。
+    //   例: VID_1CCF&PID_8048#8&28E9B677&0&0000
+    // 個体の番号は、シリアル番号を持つ機器ならそれをもとに、持たない機器なら USB ポートをもとに
+    // Windows が作る。なので、シリアル番号の無い機器は、差すポートを変えると別の ID になる
+    // (フロント側が、同じ機種がほかに無ければ自動でつなぎ直す)
+    unsafe fn device_key(h: HANDLE) -> String {
+        let Some(path) = device_path(h) else {
+            return format!("HANDLE_{:X}", h.0 as usize);
+        };
+        let end = path.iter().position(|&c| c == 0).unwrap_or(path.len());
+        let s = String::from_utf16_lossy(&path[..end]).to_uppercase();
+        let parts: Vec<&str> = s.trim_start_matches("\\\\?\\").split('#').collect();
+        if parts.len() >= 3 {
+            format!("{}#{}", parts[1], parts[2])
+        } else {
+            s
+        }
+    }
+
+    // 機器の製品名 (その 2)。デバイスのパスを開いて、機器自身に聞く。取れなければ None
+    unsafe fn product_name(h: HANDLE) -> Option<String> {
+        let path = device_path(h)?;
+        // アクセス権 0 で開く (読み書きはせず、情報を聞くだけ)
+        let file = CreateFileW(
+            windows::core::PCWSTR(path.as_ptr()),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            None,
+        )
+        .ok()?;
+        let mut buf = [0u16; 128];
+        let ok = HidD_GetProductString(file, buf.as_mut_ptr() as *mut _, (buf.len() * 2) as u32);
+        let _ = CloseHandle(file);
+        if !ok {
+            return None;
+        }
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let name = String::from_utf16_lossy(&buf[..end]).trim().to_string();
+        if name.is_empty() { None } else { Some(name) }
+    }
+
+    // 機器のベンダー ID、製品 ID と、HID の種類 (usage page, usage)。取れなければ None
+    unsafe fn hid_info(h: HANDLE) -> Option<(u32, u32, u16, u16)> {
+        let mut info: RID_DEVICE_INFO = std::mem::zeroed();
+        let mut size = std::mem::size_of::<RID_DEVICE_INFO>() as u32;
+        info.cbSize = size;
+        let got = GetRawInputDeviceInfoW(Some(h), RIDI_DEVICEINFO, Some(&mut info as *mut _ as *mut _), &mut size);
+        if got == 0 || got == u32::MAX || info.dwType != RIM_TYPEHID {
+            return None;
+        }
+        let hid = info.Anonymous.hid;
+        Some((hid.dwVendorId, hid.dwProductId, hid.usUsagePage, hid.usUsage))
+    }
+
+    // 機器のベンダー ID と製品 ID。取れなければ (0, 0)
+    unsafe fn vendor_product(h: HANDLE) -> (u32, u32) {
+        hid_info(h).map(|(vid, pid, _, _)| (vid, pid)).unwrap_or((0, 0))
+    }
+
+    // 今つながっているコントローラーの一覧 (ジョイスティック / ゲームパッド / 多軸コントローラー)。
+    // 入力が届く前の機器も含む
+    pub fn list_controllers() -> Vec<ControllerInfo> {
+        unsafe {
+            let each = std::mem::size_of::<RAWINPUTDEVICELIST>() as u32;
+            let mut n: u32 = 0;
+            GetRawInputDeviceList(None, &mut n, each);
+            if n == 0 {
+                return Vec::new();
+            }
+            let mut list = vec![RAWINPUTDEVICELIST::default(); n as usize];
+            let got = GetRawInputDeviceList(Some(list.as_mut_ptr()), &mut n, each);
+            if got == u32::MAX {
+                return Vec::new();
+            }
+            let mut out: Vec<ControllerInfo> = Vec::new();
+            for d in list.iter().take(got as usize) {
+                if d.dwType != RIM_TYPEHID {
+                    continue;
+                }
+                let Some((vid, pid, page, usage)) = hid_info(d.hDevice) else { continue };
+                if page != PAGE_GENERIC_DESKTOP || !CONTROLLER_USAGES.contains(&usage) {
+                    continue;
+                }
+                let key = device_key(d.hDevice);
+                if out.iter().any(|c| c.key == key) {
+                    continue;
+                }
+                let name = registry_name(vid, pid).or_else(|| product_name(d.hDevice)).unwrap_or_default();
+                out.push(ControllerInfo { key, vid, pid, name });
+            }
+            out
+        }
+    }
+
+    unsafe fn open_device(h: HANDLE) -> Option<HidDevice> {
+        let mut size: u32 = 0;
+        GetRawInputDeviceInfoW(Some(h), RIDI_PREPARSEDDATA, None, &mut size);
+        if size == 0 {
+            return None;
+        }
+        let mut preparsed = vec![0u64; (size as usize + 7) / 8];
+        let got = GetRawInputDeviceInfoW(
+            Some(h), RIDI_PREPARSEDDATA, Some(preparsed.as_mut_ptr() as *mut _), &mut size,
+        );
+        if got == 0 || got == u32::MAX {
+            return None;
+        }
+        let pp = PHIDP_PREPARSED_DATA(preparsed.as_ptr() as isize);
+        let mut caps = HIDP_CAPS::default();
+        if HidP_GetCaps(pp, &mut caps) != HIDP_STATUS_SUCCESS {
+            return None;
+        }
+
+        // ボタン (Button ページ) があるか
+        let mut n = caps.NumberInputButtonCaps;
+        let mut bcaps = vec![HIDP_BUTTON_CAPS::default(); n as usize];
+        let has_buttons = n > 0
+            && HidP_GetButtonCaps(HidP_Input, bcaps.as_mut_ptr(), &mut n, pp) == HIDP_STATUS_SUCCESS
+            && bcaps.iter().take(n as usize).any(|c| c.UsagePage == PAGE_BUTTON);
+        // ボタン番号の最大 (入力チェックで、ボタンの枠をいくつ並べるかに使う)
+        let button_max = if has_buttons {
+            bcaps.iter().take(n as usize)
+                .filter(|c| c.UsagePage == PAGE_BUTTON)
+                .map(|c| if c.IsRange { c.Anonymous.Range.UsageMax } else { c.Anonymous.NotRange.Usage })
+                .max()
+                .unwrap_or(0)
+        } else {
+            0
+        };
+
+        // 軸 (Generic Desktop の X〜Wheel) と Hat switch
+        let mut n = caps.NumberInputValueCaps;
+        let mut vcaps = vec![HIDP_VALUE_CAPS::default(); n as usize];
+        let mut axes = Vec::new();
+        let mut hat = None;
+        if n > 0 && HidP_GetValueCaps(HidP_Input, vcaps.as_mut_ptr(), &mut n, pp) == HIDP_STATUS_SUCCESS {
+            for c in vcaps.iter().take(n as usize) {
+                if c.UsagePage != PAGE_GENERIC_DESKTOP {
+                    continue;
+                }
+                let (umin, umax) = if c.IsRange {
+                    (c.Anonymous.Range.UsageMin, c.Anonymous.Range.UsageMax)
+                } else {
+                    (c.Anonymous.NotRange.Usage, c.Anonymous.NotRange.Usage)
+                };
+                for usage in umin..=umax {
+                    if usage == USAGE_HAT {
+                        hat = Some((c.LogicalMin, c.LogicalMax));
+                    } else if (0x30..=0x38).contains(&usage) && !axes.iter().any(|a: &HidAxis| a.usage == usage) {
+                        // 範囲が不正 (符号なし 16bit の最大が -1 と報告される機器など) なら、ビット幅から決める
+                        let (min, max) = if c.LogicalMax > c.LogicalMin {
+                            (c.LogicalMin, c.LogicalMax)
+                        } else {
+                            (0, ((1u64 << c.BitSize.clamp(1, 31)) - 1) as i32)
+                        };
+                        axes.push(HidAxis { usage, min, max, bits: c.BitSize, prev: None, raw: 0, dir: 0 });
+                    }
+                }
+            }
+        }
+        if !has_buttons && axes.is_empty() && hat.is_none() {
+            return None;
+        }
+        let (vid, pid) = vendor_product(h);
+        Some(HidDevice {
+            preparsed, has_buttons, axes, hat, pressed: Vec::new(), hat_mask: 0,
+            id: device_key(h),
+            name: registry_name(vid, pid).or_else(|| product_name(h)).unwrap_or_default(),
+            vid, pid, button_max,
+            hat_raw: None,
+            monitor_gen: 0,
+            monitor_last: None,
+        })
+    }
+
+    fn axis_name(usage: u16) -> String {
+        match usage {
+            0x30 => "X".into(),
+            0x31 => "Y".into(),
+            0x32 => "Z".into(),
+            0x33 => "Rx".into(),
+            0x34 => "Ry".into(),
+            0x35 => "Rz".into(),
+            0x36 => "Slider".into(),
+            0x37 => "Dial".into(),
+            0x38 => "Wheel".into(),
+            _ => format!("Axis{:02X}", usage),
+        }
+    }
+
+    fn emit_button(app: &AppHandle, dev: &str, id: String, down: bool, t: f64) {
+        let ev = if down {
+            InputEvent::ButtonDown { source: "hid".into(), dev: dev.into(), id, t }
+        } else {
+            InputEvent::ButtonUp { source: "hid".into(), dev: dev.into(), id, t }
+        };
+        let _ = app.emit("input-event", ev);
+    }
+
+    // コントローラーのレポート 1 件を読み、前回との差をイベントにする
+    unsafe fn handle_hid_report(app: &AppHandle, dev: &mut HidDevice, report: &mut [u8], t: f64) {
+        let pp = PHIDP_PREPARSED_DATA(dev.preparsed.as_ptr() as isize);
+
+        // ボタン: 今押されている usage の一覧を取り、前回と比べる。
+        // 読めなかったとき (このレポート ID にボタンが無い等) は、前回の状態を変えない
+        if dev.has_buttons {
+            let mut usages = [0u16; 128];
+            let mut len = usages.len() as u32;
+            if HidP_GetUsages(HidP_Input, PAGE_BUTTON, None, usages.as_mut_ptr(), &mut len, pp, report)
+                == HIDP_STATUS_SUCCESS
+            {
+                let now = &usages[..len as usize];
+                for &u in now {
+                    if !dev.pressed.contains(&u) {
+                        emit_button(app, &dev.id, format!("Button{}", u), true, t);
+                    }
+                }
+                for &u in &dev.pressed {
+                    if !now.contains(&u) {
+                        emit_button(app, &dev.id, format!("Button{}", u), false, t);
+                    }
+                }
+                dev.pressed = now.to_vec();
+            }
+        }
+
+        // 十字キー: 値 0〜7 が上から時計回りの 8 方向 (4 方向の機器は 0〜3)。範囲外は離している
+        if let Some((min, max)) = dev.hat {
+            let mut v: u32 = 0;
+            if HidP_GetUsageValue(HidP_Input, PAGE_GENERIC_DESKTOP, None, USAGE_HAT, &mut v, pp, report)
+                == HIDP_STATUS_SUCCESS
+            {
+                let idx = v as i32 - min;
+                let steps = max - min + 1;
+                let mask: u8 = if idx < 0 || idx >= steps {
+                    0
+                } else if steps == 8 {
+                    [0b0001, 0b0011, 0b0010, 0b0110, 0b0100, 0b1100, 0b1000, 0b1001][idx as usize]
+                } else if steps == 4 {
+                    1 << idx
+                } else {
+                    0
+                };
+                for (bit, name) in HAT_NAMES.iter().enumerate() {
+                    let was = dev.hat_mask & (1 << bit) != 0;
+                    let is = mask & (1 << bit) != 0;
+                    if was != is {
+                        emit_button(app, &dev.id, (*name).into(), is, t);
+                    }
+                }
+                dev.hat_mask = mask;
+                dev.hat_raw = Some(v as i32);
+            }
+        }
+
+        // 軸: -1.0〜1.0 に直し、前回からの向きをイベントにする
+        for axis in dev.axes.iter_mut() {
+            axis.dir = 0;
+            let mut raw: u32 = 0;
+            if HidP_GetUsageValue(HidP_Input, PAGE_GENERIC_DESKTOP, None, axis.usage, &mut raw, pp, report)
+                != HIDP_STATUS_SUCCESS
+            {
+                continue;
+            }
+            // 範囲が負から始まる軸は、ビット幅で符号を戻す
+            let v: i64 = if axis.min < 0 && axis.bits > 0 && axis.bits < 32 {
+                let shift = 32 - axis.bits as u32;
+                (((raw << shift) as i32) >> shift) as i64
+            } else {
+                raw as i64
+            };
+            axis.raw = v;
+            let span = (axis.max as i64 - axis.min as i64).max(1) as f64;
+            let value = (((v - axis.min as i64) as f64 / span) * 2.0 - 1.0).clamp(-1.0, 1.0) as f32;
+            let Some(prev) = axis.prev.replace(value) else { continue };
+
+            // 向きの判定: 一周して値が折り返したぶんを補正し (差が半分を超えたら折り返しとみなす)、
+            // ごく小さい動きは無視する
+            let raw_delta = value - prev;
+            let delta = if raw_delta > 1.0 {
+                raw_delta - 2.0
+            } else if raw_delta < -1.0 {
+                raw_delta + 2.0
+            } else {
+                raw_delta
+            };
+            let direction: i8 = if delta > 0.005 { 1 } else if delta < -0.005 { -1 } else { 0 };
+            axis.dir = direction;
+            if direction != 0 {
+                let _ = app.emit("input-event", InputEvent::AxisMove {
+                    source: "hid".into(),
+                    dev: dev.id.clone(),
+                    id: axis_name(axis.usage),
+                    direction,
+                    value,
+                    t,
+                });
+            }
+        }
+
+        // 入力チェック: 開いている間だけ、状態が変わったときに今の状態をまるごと送る
+        // (開いた直後の 1 回は、変わっていなくても送る)
+        if INPUT_MONITOR.load(Ordering::Relaxed) {
+            let gen = INPUT_MONITOR_GEN.load(Ordering::Relaxed);
+            let state = (dev.pressed.clone(), dev.hat_raw, dev.axes.iter().map(|a| a.raw).collect::<Vec<_>>());
+            if dev.monitor_gen != gen || dev.monitor_last.as_ref() != Some(&state) {
+                let _ = app.emit("input-monitor", MonitorReport {
+                    device: dev.id.clone(),
+                    name: dev.name.clone(),
+                    vid: dev.vid,
+                    pid: dev.pid,
+                    button_max: dev.button_max,
+                    buttons: dev.pressed.clone(),
+                    hat: dev.hat_raw,
+                    hat_mask: dev.hat_mask,
+                    axes: dev.axes.iter().map(|a| MonitorAxis {
+                        name: axis_name(a.usage),
+                        raw: a.raw,
+                        min: a.min,
+                        max: a.max,
+                        bits: a.bits,
+                        dir: a.dir,
+                    }).collect(),
+                    t,
+                });
+                dev.monitor_gen = gen;
+                dev.monitor_last = Some(state);
+            }
+        }
+    }
+
+    unsafe fn handle_raw_input(ctx: &mut Ctx, lparam: LPARAM) {
+        // 時刻は、メッセージを受け取った時点で最初に取る
+        let t = ctx.epoch.elapsed().as_secs_f64() * 1000.0;
+        let header_size = std::mem::size_of::<RAWINPUTHEADER>() as u32;
+        let mut size: u32 = 0;
+        GetRawInputData(HRAWINPUT(lparam.0 as *mut _), RID_INPUT, None, &mut size, header_size);
+        if size == 0 {
+            return;
+        }
+        // RAWINPUT として読むので、アラインメントのため u64 で確保する
+        let mut buf = vec![0u64; (size as usize + 7) / 8];
+        let read = GetRawInputData(
+            HRAWINPUT(lparam.0 as *mut _), RID_INPUT, Some(buf.as_mut_ptr() as *mut _), &mut size, header_size,
+        );
+        if read != size {
+            return;
+        }
+        let raw = &*(buf.as_ptr() as *const RAWINPUT);
+        if raw.header.dwType == RIM_TYPEKEYBOARD.0 {
+            let kb = &raw.data.keyboard;
+            let is_down = (kb.Flags & RI_KEY_BREAK) == RI_KEY_MAKE;
+            let id = vkey_name(kb.VKey);
+            let ev = if is_down {
+                InputEvent::ButtonDown { source: "keyboard".into(), dev: String::new(), id, t }
+            } else {
+                InputEvent::ButtonUp { source: "keyboard".into(), dev: String::new(), id, t }
+            };
+            let _ = ctx.app.emit("input-event", ev);
+        } else if raw.header.dwType == RIM_TYPEHID.0 {
+            let h = raw.header.hDevice;
+            let dev = ctx.devices.entry(h.0 as isize).or_insert_with(|| open_device(h));
+            let Some(dev) = dev.as_mut() else { return };
+            // 1 回のメッセージに複数のレポートが入っていることがある
+            let hid = &raw.data.hid;
+            let each = hid.dwSizeHid as usize;
+            let count = hid.dwCount as usize;
+            let base = std::ptr::addr_of!(hid.bRawData) as *const u8;
+            let offset = base as usize - buf.as_ptr() as usize;
+            if each == 0 || offset + each * count > size as usize {
+                return;
+            }
+            for i in 0..count {
+                let mut report = std::slice::from_raw_parts(base.add(i * each), each).to_vec();
+                handle_hid_report(&ctx.app, dev, &mut report, t);
+            }
+        }
+    }
 
     unsafe extern "system" fn wnd_proc(
         hwnd: HWND,
@@ -83,58 +642,34 @@ mod raw_keyboard {
             PostQuitMessage(0);
             return LRESULT(0);
         }
-        if msg == WM_INPUT {
-            let mut size: u32 = 0;
-            GetRawInputData(
-                HRAWINPUT(lparam.0 as *mut _),
-                RID_INPUT,
-                None,
-                &mut size,
-                std::mem::size_of::<RAWINPUTHEADER>() as u32,
-            );
-            if size > 0 {
-                let mut buf = vec![0u8; size as usize];
-                let read = GetRawInputData(
-                    HRAWINPUT(lparam.0 as *mut _),
-                    RID_INPUT,
-                    Some(buf.as_mut_ptr() as *mut _),
-                    &mut size,
-                    std::mem::size_of::<RAWINPUTHEADER>() as u32,
-                );
-                if read == size {
-                    let raw = &*(buf.as_ptr() as *const RAWINPUT);
-                    if raw.header.dwType == RIM_TYPEKEYBOARD.0 {
-                        let kb = &raw.data.keyboard;
-                        let vkey  = kb.VKey;
-                        let flags = kb.Flags;
-                        let is_down = (flags & RI_KEY_BREAK) == RI_KEY_MAKE;
-                        if let Some(ref cb) = *(&raw const CALLBACK) {
-                            cb(vkey, is_down);
-                        }
+        if msg == WM_INPUT_DEVICE_CHANGE {
+            // コントローラーが差された / 外された。外された機器の読み方は捨てる
+            // (同じハンドルが別の機器に使い回されても、古い読み方で読まないように)
+            CTX.with(|c| {
+                if let Some(ctx) = c.borrow_mut().as_mut() {
+                    if wparam.0 == GIDC_REMOVAL {
+                        ctx.devices.remove(&lparam.0);
                     }
+                    let _ = ctx.app.emit("input-devices-changed", ());
                 }
-            }
+            });
             return LRESULT(0);
+        }
+        if msg == WM_INPUT {
+            CTX.with(|c| {
+                if let Some(ctx) = c.borrow_mut().as_mut() {
+                    handle_raw_input(ctx, lparam);
+                }
+            });
+            // RIDEV_INPUTSINK で受けた入力も、後始末のために DefWindowProc に渡す
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
         }
         DefWindowProcW(hwnd, msg, wparam, lparam)
     }
 
-    pub fn start(app: AppHandle, epoch: Instant, _audio_tx: mpsc::SyncSender<f32>) {
+    pub fn start(app: AppHandle, epoch: Instant) {
         std::thread::spawn(move || unsafe {
-            // コールバックをグローバルに設定
-            CALLBACK = Some(Box::new(move |vkey: u16, is_down: bool| {
-                let t = epoch.elapsed().as_secs_f64() * 1000.0;
-                let id = vkey_name(vkey);
-                if is_down {
-                    let _ = app.emit("input-event", InputEvent::ButtonDown {
-                        source: "keyboard".into(), id, t,
-                    });
-                } else {
-                    let _ = app.emit("input-event", InputEvent::ButtonUp {
-                        source: "keyboard".into(), id, t,
-                    });
-                }
-            }));
+            CTX.with(|c| *c.borrow_mut() = Some(Ctx { app, epoch, devices: HashMap::new() }));
 
             let hinstance = GetModuleHandleW(None).unwrap();
             let hinstance_opt: windows::Win32::Foundation::HINSTANCE = hinstance.into();
@@ -161,17 +696,19 @@ mod raw_keyboard {
                 None,
             ).unwrap();
 
-            // キーボードデバイスを登録 (RIDEV_INPUTSINK = フォーカス不要)
-            let rid = RAWINPUTDEVICE {
-                usUsagePage: 0x01, // Generic Desktop
-                usUsage:     0x06, // Keyboard
-                dwFlags:     RIDEV_INPUTSINK,
-                hwndTarget:  hwnd,
-            };
-            RegisterRawInputDevices(
-                std::slice::from_ref(&rid),
-                std::mem::size_of::<RAWINPUTDEVICE>() as u32,
-            ).unwrap();
+            // 受け取るデバイスを登録 (RIDEV_INPUTSINK = フォーカス不要)。
+            // Generic Desktop ページの キーボード (0x06) と、コントローラー (CONTROLLER_USAGES)。
+            // コントローラーは、差された / 外されたときの通知 (RIDEV_DEVNOTIFY) も受け取る
+            let rids: Vec<RAWINPUTDEVICE> = std::iter::once((0x06u16, RIDEV_INPUTSINK))
+                .chain(CONTROLLER_USAGES.iter().map(|&u| (u, RIDEV_INPUTSINK | RIDEV_DEVNOTIFY)))
+                .map(|(usage, flags)| RAWINPUTDEVICE {
+                    usUsagePage: PAGE_GENERIC_DESKTOP,
+                    usUsage:     usage,
+                    dwFlags:     flags,
+                    hwndTarget:  hwnd,
+                })
+                .collect();
+            RegisterRawInputDevices(&rids, std::mem::size_of::<RAWINPUTDEVICE>() as u32).unwrap();
 
             // メッセージループ (ブロッキング、イベントが来たときだけ処理)
             let mut msg = MSG::default();
@@ -220,95 +757,6 @@ mod raw_keyboard {
     }
 }
 
-// ---- ゲームパッドリスナー --------------------------------------------------
-
-fn gamepad_button_name(btn: gilrs::Button) -> String {
-    match btn {
-        gilrs::Button::South        => "Button1".into(),
-        gilrs::Button::East         => "Button2".into(),
-        gilrs::Button::West         => "Button3".into(),
-        gilrs::Button::North        => "Button4".into(),
-        gilrs::Button::LeftTrigger  => "L1".into(),
-        gilrs::Button::RightTrigger => "R1".into(),
-        gilrs::Button::LeftTrigger2 => "L2".into(),
-        gilrs::Button::RightTrigger2 => "R2".into(),
-        gilrs::Button::Select       => "Select".into(),
-        gilrs::Button::Start        => "Start".into(),
-        gilrs::Button::LeftThumb    => "L3".into(),
-        gilrs::Button::RightThumb   => "R3".into(),
-        gilrs::Button::DPadUp       => "↑".into(),
-        gilrs::Button::DPadDown     => "↓".into(),
-        gilrs::Button::DPadLeft     => "←".into(),
-        gilrs::Button::DPadRight    => "→".into(),
-        gilrs::Button::Mode         => "Mode".into(),
-        _                           => format!("{:?}", btn),
-    }
-}
-
-fn start_gamepad_listener(app: AppHandle, epoch: Instant) {
-    // axis ごとの前回 value を記録
-    let mut prev_axis: HashMap<Axis, f32> = HashMap::new();
-
-    std::thread::spawn(move || {
-        let Ok(mut gilrs) = gilrs::GilrsBuilder::new()
-            .with_default_filters(false)
-            .build()
-        else {
-            eprintln!("gilrs init failed");
-            return;
-        };
-        loop {
-            while let Some(gilrs::Event { event, .. }) = gilrs.next_event() {
-                let t = epoch.elapsed().as_secs_f64() * 1000.0;
-                match event {
-                    EventType::ButtonPressed(btn, _) => {
-                        let _ = app.emit("input-event", InputEvent::ButtonDown {
-                            source: "gamepad".into(),
-                            id: gamepad_button_name(btn),
-                            t,
-                        });
-                    }
-                    EventType::ButtonReleased(btn, _) => {
-                        let _ = app.emit("input-event", InputEvent::ButtonUp {
-                            source: "gamepad".into(),
-                            id: gamepad_button_name(btn),
-                            t,
-                        });
-                    }
-                    EventType::AxisChanged(axis, value, _) => {
-                        let prev = *prev_axis.get(&axis).unwrap_or(&value);
-                        prev_axis.insert(axis, value);
-
-                        // ラップアラウンド補正: 直前との差分を -1.0〜+1.0 に収める
-                        let raw_delta = value - prev;
-                        let delta = if raw_delta > 1.0 {
-                            raw_delta - 2.0
-                        } else if raw_delta < -1.0 {
-                            raw_delta + 2.0
-                        } else {
-                            raw_delta
-                        };
-
-                        // 方向を delta の符号で決める
-                        let direction: i8 = if delta > 0.005 { 1 } else if delta < -0.005 { -1 } else { 0 };
-                        if direction != 0 {
-                            let _ = app.emit("input-event", InputEvent::AxisMove {
-                                source: "gamepad".into(),
-                                id: format!("{:?}", axis),
-                                direction,
-                                value,
-                                t,
-                            });
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    });
-}
-
 // ---- Tauri エントリポイント ------------------------------------------------
 
 #[tauri::command]
@@ -324,20 +772,140 @@ fn play_clap() {
     }
 }
 
+// 入力イベントの t と同じ基準の現在時刻 (ms)。フロントエンドが時計のずれを測るのに使う
+#[tauri::command]
+fn now_ms() -> f64 {
+    EPOCH.get().map(|e| e.elapsed().as_secs_f64() * 1000.0).unwrap_or(0.0)
+}
+
+// 入力チェックの画面を開いたとき / 閉じたときに呼ぶ。
+// 開いている間だけ、コントローラーの状態を "input-monitor" イベントで送る
+// 今つながっているコントローラーの一覧。キー設定の「コントローラーの枠」を実際の機器に結び付けるのに使う
+#[tauri::command]
+fn list_controllers() -> Vec<ControllerInfo> {
+    #[cfg(windows)]
+    {
+        raw_input::list_controllers()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+#[tauri::command]
+fn set_input_monitor(enabled: bool) {
+    if enabled {
+        INPUT_MONITOR_GEN.fetch_add(1, Ordering::Relaxed);
+    }
+    INPUT_MONITOR.store(enabled, Ordering::Relaxed);
+}
+
+// ---- ストレージコマンド -------------------------------------------------------
+
+fn data_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    storage::ensure_dir(&dir)?;
+    Ok(dir)
+}
+
+#[tauri::command]
+fn read_config(app: AppHandle) -> Result<String, String> {
+    let dir = data_dir(&app)?;
+    let path = dir.join("config.json");
+    match storage::read_json(&path) {
+        Ok(value) => {
+            let migrated = storage::migrate_config(value);
+            serde_json::to_string(&migrated).map_err(|e| e.to_string())
+        }
+        Err(e) if e == "not_found" => {
+            let default = storage::default_config();
+            serde_json::to_string(&default).map_err(|e| e.to_string())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+#[tauri::command]
+fn write_config(app: AppHandle, json: String) -> Result<(), String> {
+    let value: serde_json::Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+    let dir = data_dir(&app)?;
+    storage::write_json(&dir.join("config.json"), &value)
+}
+
+#[tauri::command]
+fn read_records(app: AppHandle) -> Result<String, String> {
+    let dir = data_dir(&app)?;
+    let path = dir.join("records.json");
+    match storage::read_json(&path) {
+        Ok(value) => {
+            let migrated = storage::migrate_records(value);
+            serde_json::to_string(&migrated).map_err(|e| e.to_string())
+        }
+        Err(e) if e == "not_found" => {
+            let default = storage::default_records();
+            serde_json::to_string(&default).map_err(|e| e.to_string())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+#[tauri::command]
+fn write_records(app: AppHandle, json: String) -> Result<(), String> {
+    let value: serde_json::Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+    let dir = data_dir(&app)?;
+    storage::write_json(&dir.join("records.json"), &value)
+}
+
+#[tauri::command]
+fn export_records(app: AppHandle, path: String) -> Result<(), String> {
+    let dir = data_dir(&app)?;
+    let src = dir.join("records.json");
+    if !src.exists() {
+        // Export default empty records if no file exists yet
+        let default = storage::default_records();
+        storage::write_json(&std::path::PathBuf::from(&path), &default)
+    } else {
+        std::fs::copy(&src, &path).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+fn get_app_data_dir(app: AppHandle) -> Result<String, String> {
+    let dir = data_dir(&app)?;
+    Ok(dir.to_string_lossy().to_string())
+}
+
+// 設定ファイル (config.json) のあるフォルダーを、エクスプローラーで開く
+#[tauri::command]
+fn open_app_data_dir(app: AppHandle) -> Result<(), String> {
+    let dir = data_dir(&app)?;
+    app.opener()
+        .open_path(dir.to_string_lossy().to_string(), None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let epoch    = Instant::now();
+    let epoch    = *EPOCH.get_or_init(Instant::now);
     let audio_tx = spawn_audio_thread();
     // グローバル送信端に登録
     let _ = AUDIO_TX.set(audio_tx.clone());
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![greet, play_clap])
+        .invoke_handler(tauri::generate_handler![
+            greet, play_clap, now_ms, set_input_monitor, list_controllers,
+            read_config, write_config,
+            read_records, write_records,
+            export_records, get_app_data_dir, open_app_data_dir,
+        ])
         .setup(move |app| {
             #[cfg(windows)]
-            raw_keyboard::start(app.handle().clone(), epoch, audio_tx.clone());
-            start_gamepad_listener(app.handle().clone(), epoch);
+            raw_input::start(app.handle().clone(), epoch);
+            #[cfg(not(windows))]
+            let _ = (app, epoch);
             Ok(())
         })
         .run(tauri::generate_context!())

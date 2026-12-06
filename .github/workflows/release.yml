@@ -1,6 +1,11 @@
 name: Release
 
+# main に push (PR のマージ) されたとき、または手動で実行したときに動く。
+# package.json のバージョンのタグが既にあれば何もしないので、バージョンを上げていないマージではリリースされない
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:

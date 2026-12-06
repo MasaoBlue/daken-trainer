@@ -8,21 +8,49 @@
     --card-foreground: 0 0% 93%;
     --popover: 0 0% 10%;
     --popover-foreground: 0 0% 93%;
-    --primary: 30 100% 50%;
-    --primary-foreground: 0 0% 7%;
+    --primary: 217 91% 60%;
+    --primary-foreground: 0 0% 100%;
+    --primary-soft: 217 91% 82%;
+    /* スライダーの進んだ分の色。半透明だと下地で色が変わるので不透明色で持つ */
+    --slider-fill: #233f6d;
     --secondary: 0 0% 15%;
     --secondary-foreground: 0 0% 80%;
     --muted: 0 0% 15%;
-    --muted-foreground: 0 0% 45%;
+    --muted-foreground: 0 0% 60%;
     --accent: 0 0% 15%;
     --accent-foreground: 0 0% 93%;
     --destructive: 0 72% 51%;
     --destructive-foreground: 0 0% 93%;
     --border: 0 0% 20%;
     --input: 0 0% 20%;
-    --ring: 30 100% 50%;
+    --ring: 217 91% 60%;
     --radius: 0.5rem;
   }
+}
+
+/* Tailwind v4: register shadcn theme tokens so utilities like bg-primary,
+   border-border, text-muted-foreground etc. resolve to the :root CSS vars above. */
+@theme inline {
+  --color-background: hsl(var(--background));
+  --color-foreground: hsl(var(--foreground));
+  --color-card: hsl(var(--card));
+  --color-card-foreground: hsl(var(--card-foreground));
+  --color-popover: hsl(var(--popover));
+  --color-popover-foreground: hsl(var(--popover-foreground));
+  --color-primary: hsl(var(--primary));
+  --color-primary-foreground: hsl(var(--primary-foreground));
+  --color-primary-soft: hsl(var(--primary-soft));
+  --color-secondary: hsl(var(--secondary));
+  --color-secondary-foreground: hsl(var(--secondary-foreground));
+  --color-muted: hsl(var(--muted));
+  --color-muted-foreground: hsl(var(--muted-foreground));
+  --color-accent: hsl(var(--accent));
+  --color-accent-foreground: hsl(var(--accent-foreground));
+  --color-destructive: hsl(var(--destructive));
+  --color-destructive-foreground: hsl(var(--destructive-foreground));
+  --color-border: hsl(var(--border));
+  --color-input: hsl(var(--input));
+  --color-ring: hsl(var(--ring));
 }
 
 @layer base {
@@ -35,4 +63,33 @@
     color: hsl(var(--foreground));
     font-family: monospace;
   }
+}
+
+/* タイムライン横の縦スライダー。ブラウザ標準の描画はホバー時や操作中に色が濃くなるので自前で描く。
+   --f は上端からつまみまでの割合 (0〜1)。描画ループが値と一緒に更新する。 */
+.timeline-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  --f: 1;
+}
+.timeline-slider::-webkit-slider-runnable-track {
+  width: 8px;
+  height: 100%;
+  border-radius: 4px;
+  /* つまみの中心は上下 8px ずつ内側を動くので、境目もそれに合わせる */
+  background: linear-gradient(
+    to bottom,
+    var(--slider-fill) calc(8px + (100% - 16px) * var(--f)),
+    #52525b calc(8px + (100% - 16px) * var(--f))
+  );
+}
+.timeline-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-left: -4px;
+  border-radius: 50%;
+  background: hsl(var(--primary));
 }
