@@ -35,7 +35,7 @@ export interface PatternSettings {
   pitch: number;         // お手本の段と段の間隔 (px)。広いと見分けやすく、詰めると読みにくい
   chordGap: number;      // 同時押しで、最初の入力から最後の入力までに許す時間 (ms)。0 = 制限なし (押している間に入力すればよい)
   includeScr: boolean;   // sight / chord: スクラッチを混ぜるか
-  chordMax: number;      // chord: 同時押しの最大数 (2〜6)
+  chordSizes: number[];  // chord: 同時に押す数の候補 (1〜7 から 1 つ以上。この中からランダムに選ぶ。1 は単独のノーツ)
   classic: ClassicId;    // classic: 形
   classicDir: ClassicDir; // classic: 向き (階段の仲間だけ)
   adjacentCount: number; // classic の adjacent: 同時に押す数 (2〜6)
@@ -50,12 +50,23 @@ export const PATTERN_VISIBLES: ReadonlyArray<number> = [1, 2, 3, 4, 5, 6, 7];
 export const PATTERN_PITCHES: ReadonlyArray<number> = [12, 16, 20, 28, 36];
 // 0 は制限なし
 export const PATTERN_CHORD_GAPS: ReadonlyArray<number> = [50, 100, 200, 500, 0];
-export const PATTERN_CHORD_MAXES: ReadonlyArray<number> = [2, 3, 4, 5, 6];
+export const PATTERN_CHORD_SIZES: ReadonlyArray<number> = [1, 2, 3, 4, 5, 6, 7];
 
 export const PATTERN_DEFAULTS: PatternSettings = {
-  kind: "sight", sightCount: 7, sightSets: 0, streamCount: 20, visible: 3, pitch: 20, chordGap: 0, includeScr: false, chordMax: 2,
+  kind: "sight", sightCount: 7, sightSets: 0, streamCount: 20, visible: 3, pitch: 20, chordGap: 0, includeScr: false, chordSizes: [2],
   classic: "stairs", classicDir: "up", adjacentCount: 2,
 };
+
+// 同時に押す数の候補を、使える値 (1〜7 の重複なし・昇順・1 つ以上) に直す。
+// 候補で持つ前の形 (chordMax = 最大数) だけがあるときは、2〜chordMax を候補にする
+function normalizeChordSizes(raw: Partial<PatternSettings> | undefined): number[] {
+  const list = Array.isArray(raw?.chordSizes) ? raw.chordSizes : [];
+  const sizes = PATTERN_CHORD_SIZES.filter(n => list.includes(n));
+  if (sizes.length > 0) return sizes;
+  const oldMax = (raw as { chordMax?: unknown } | undefined)?.chordMax;
+  if (typeof oldMax === "number" && oldMax >= 2) return PATTERN_CHORD_SIZES.filter(n => n >= 2 && n <= oldMax);
+  return [...PATTERN_DEFAULTS.chordSizes];
+}
 
 // 設定ファイルの値を、使える値に直す (項目が無い・範囲外のときは既定値)
 export function normalizePatternSettings(raw: Partial<PatternSettings> | undefined): PatternSettings {
@@ -71,7 +82,7 @@ export function normalizePatternSettings(raw: Partial<PatternSettings> | undefin
     pitch: pick(raw?.pitch, PATTERN_PITCHES, d.pitch),
     chordGap: pick(raw?.chordGap, PATTERN_CHORD_GAPS, d.chordGap),
     includeScr: typeof raw?.includeScr === "boolean" ? raw.includeScr : d.includeScr,
-    chordMax: pick(raw?.chordMax, PATTERN_CHORD_MAXES, d.chordMax),
+    chordSizes: normalizeChordSizes(raw),
     classic: pick(raw?.classic, CLASSIC_IDS, d.classic),
     classicDir: pick(raw?.classicDir, CLASSIC_DIRS, d.classicDir),
     adjacentCount: pick(raw?.adjacentCount, PATTERN_ADJACENT_COUNTS, d.adjacentCount),
@@ -191,7 +202,7 @@ export function makeRowSource(s: PatternSettings, side: "1P" | "2P", rand: () =>
   }
   if (s.kind === "chord") {
     return distinct(() => {
-      const n = 2 + Math.floor(rand() * (s.chordMax - 1));
+      const n = pickOne(s.chordSizes, rand);
       const keys = pickSome(KEYS, n, rand);
       return s.includeScr && rand() < 0.3 ? ["SCR", ...keys] : keys;
     });

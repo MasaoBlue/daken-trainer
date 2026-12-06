@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils";
 import { emphasize } from "@/lib/emphasize";
 import type { TFn, TextKey } from "@/lib/i18n";
 import {
-  CLASSIC_DIRS, CLASSIC_IDS, PATTERN_ADJACENT_COUNTS, PATTERN_CHORD_MAXES, PATTERN_KINDS, PATTERN_SIGHT_COUNTS,
+  CLASSIC_DIRS, CLASSIC_IDS, PATTERN_ADJACENT_COUNTS, PATTERN_CHORD_SIZES, PATTERN_KINDS, PATTERN_SIGHT_COUNTS,
   PATTERN_CHORD_GAPS, PATTERN_PITCHES, PATTERN_SIGHT_SETS, PATTERN_STREAM_COUNTS, PATTERN_VISIBLES, classicHasDir, patternGoal,
   type ClassicDir, type ClassicId, type PatternEngine, type PatternKind, type PatternMissKind, type PatternSettings,
 } from "@/lib/pattern";
@@ -153,12 +153,43 @@ export default function PatternMode({
           ))}
           {settings.kind === "sight" && row(t("patSets"),
             smallSelect(settings.sightSets, PATTERN_SIGHT_SETS, countLabel, sightSets => set({ sightSets })))}
-          {settings.kind === "chord" && row(t("patChordMax"), (
-            <Segmented
-              options={PATTERN_CHORD_MAXES} value={settings.chordMax} disabled={locked}
-              onChange={(chordMax) => set({ chordMax })} className="w-[90px]"
-            />
-          ))}
+          {/* 同時に押す数の候補。選んだ数の中からランダムに出す (1 つは必ず残す)。7 つ並べるので、見出しと 2 行に分ける */}
+          {settings.kind === "chord" && (
+            <>
+              <div className="h-7 flex items-center">
+                <span className="text-xs text-muted-foreground">{t("patChordRange")}</span>
+              </div>
+              <div className="h-7 flex items-center">
+                <div className="flex w-full rounded-md border border-border overflow-hidden">
+                  {PATTERN_CHORD_SIZES.map((n, i) => {
+                    const on = settings.chordSizes.includes(n);
+                    return (
+                      <button
+                        key={n}
+                        type="button"
+                        aria-pressed={on}
+                        disabled={locked || (on && settings.chordSizes.length === 1)}
+                        onClick={() => set({
+                          chordSizes: on ? settings.chordSizes.filter(x => x !== n) : [...settings.chordSizes, n].sort((a, b) => a - b),
+                        })}
+                        className={cn(
+                          "flex-1 min-w-0 h-6 text-xs transition-colors",
+                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                          locked && "opacity-50 cursor-not-allowed",
+                          i > 0 && "border-l border-border",
+                          on
+                            ? "bg-primary/20 text-primary-soft shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.55)]"
+                            : "text-muted-foreground hover:bg-muted",
+                        )}
+                      >
+                        {n}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
+          )}
           {settings.kind === "classic" && row(t("patShape"),
             smallSelect(settings.classic, CLASSIC_IDS, c => t(CLASSIC_LABELS[c]), classic => set({ classic }), "w-[118px]"))}
           {settings.kind === "classic" && classicHasDir(settings.classic) && row(t("patDir"), (
