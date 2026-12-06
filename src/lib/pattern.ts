@@ -11,7 +11,8 @@
 //
 // 入力する量は、回数 (sight は譜面の回数、ほかは段数) か「無限」を選ぶ。
 // 無限は終わりが無く、間違えたところで終わる (何回 / 何段続けられたかを競う)。
-// sight は 1 回分 (sightCount 個) を入力し終えると、すぐ次のランダムな譜面を出す
+// sight は、回数を決めたときは 1 回分 (sightCount 個) を入力し終えるとすぐ次の譜面を出す。
+// 無限のときは回で区切らず、sightCount 個が見えた状態でノーツを途切れずに出し続ける
 
 export type PatternKind = "sight" | "scratch" | "chord" | "classic";
 export const PATTERN_KINDS: ReadonlyArray<PatternKind> = ["sight", "scratch", "chord", "classic"];
@@ -99,6 +100,9 @@ const SCR_MIN_GAP_MS = 90;
 // スクラッチを含む段を入力した直後は、回し続けている皿の入力を次の段の誤入力にしない
 const SCR_GRACE_MS = 150;
 
+// 段を入力し終えた直後、この時間のうちに来た「次の段に無いレーン」の入力は、
+// 次の段の押し間違いではなく、入力し終えた段への押しすぎ (多い) として扱う
+const EXTRA_AFTER_MS = 80;
 // 間違えて終わったとき、入力履歴のレーンを止めるまでの時間 (最後の入力がレーンに見えるように、少し待つ)
 export const PATTERN_FREEZE_DELAY_MS = 50;
 
@@ -251,6 +255,23 @@ export interface PatternResult {
 
 export interface PatternFx { lanes: string[]; at: number }
 
+// 間違いの種類: extra = 多い (その段に無いレーンも押した) / short = 足りない (同時押しがそろわなかった) /
+// wrong = 誤入力 (何も押していない状態で、その段に無いレーンを押した)
+export type PatternMissKind = "extra" | "short" | "wrong";
+
+// 間違えて終わったときの記録 (お手本の欄に「正解と実際」を出すために使う)
+export interface PatternFail {
+  kind: PatternMissKind;
+  at: number;
+  row: PatternRow;      // 間違えた段 (prev のときは、入力し終えた直前の段)
+  pressed: string[];    // その段のうち、押せていたレーン
+  extra: string[];      // その段に無いのに押したレーン
+  prev: boolean;        // 入力し終えた直後の押しすぎ (row は直前の段)
+}
+
+// 入力し終えた段の記録 (あとでお手本をさかのぼるために使う)。set は sight の何回目の譜面か
+interface PatternLogEntry { row: PatternRow; at: number; set: number }
+
 const avg = (xs: number[]) => xs.length > 0 ? xs.reduce((s, v) => s + v, 0) / xs.length : null;
 
 export class PatternEngine {
@@ -272,6 +293,11 @@ export class PatternEngine {
   hitFx: PatternFx | null = null;   // 直前に入力できた段
   missFx: PatternFx | null = null;  // 直前に間違えたレーン (段がばらけたときは、押せていたレーン)
   failLanes: string[] = [];     // 間違えて終わったときの、原因のレーン
+  fail: PatternFail | null = null;  // 間違えて終わったときの記録
+  lastMissKind: PatternMissKind | null = null; // 直前の間違いの種類
+  private log: PatternLogEntry[] = [];
+  private lastRow: PatternRow | null = null;
+  private lastRowDoneAt = -Infinity;
 
   private next: () => PatternRow = () => [];
   private rowShownAt = 0;
@@ -305,6 +331,9 @@ export class PatternEngine {
     this.hitFx = null;
     this.missFx = null;
     this.failLanes = [];
+    this.fail = null;
+    this.lastMissKind = null;
+    this.log = [];
     this.onChange();
   }
 
@@ -314,24 +343,44 @@ export class PatternEngine {
   }
 
   private get sight() { return this.settings.kind === "sight"; }
+  // 譜面を 1 回分ずつ出すか (回数を決めた sight だけ)。それ以外は段を途切れずに出す
+  private get chunked() { return this.sight && !this.infinite; }
   // 目標の量 (sight は譜面の回数、ほかは段数)。0 は無限
   get goal() { return patternGoal(this.settings); }
   get infinite() { return this.goal === 0; }
   // 入力できた量 (goal と同じ単位)
-  get count() { return this.sight ? this.sets : this.index; }
+  get count() { return this.chunked ? this.sets : this.index; }
   get visible() { return patternVisible(this.settings); }
   // 間違えて終わったときの、その時刻 (それ以外は null)
-  get failedAt() { return this.phase === "done" && this.failLanes.length > 0 ? this.missFx?.at ?? null : null; }
+  get failedAt() { return this.phase === "done" && this.fail ? this.fail.at : null; }
+
+  // 時刻 T の時点で出ていたお手本 (下から順) を返す。入力履歴をさかのぼったときと、結果の表示に使う。
+  // 間違えて終わったあとの時刻なら、間違えた段を一番下にして fail を付ける
+  viewAt(T: number): { rows: PatternRow[]; fail: PatternFail | null } {
+    if (this.phase === "ready" || T < this.revealAt) return { rows: [], fail: null };
+    const upcoming = this.rows.slice(this.index);
+    if (this.fail && T >= this.fail.at) {
+      return { rows: this.fail.prev ? [this.fail.row, ...upcoming] : upcoming, fail: this.fail };
+    }
+    let k = 0;
+    while (k < this.log.length && this.log[k].at <= T) k++;
+    if (k === this.log.length) return { rows: upcoming, fail: null };
+    // T より後に入力し終えた段 = T の時点ではまだ残っていた段。1 回分ずつ出す sight は、同じ回の譜面の分だけ
+    const set = this.log[k].set;
+    const past: PatternRow[] = [];
+    for (let i = k; i < this.log.length && (!this.chunked || this.log[i].set === set); i++) past.push(this.log[i].row);
+    return { rows: !this.chunked || set === this.sets ? [...past, ...upcoming] : past, fail: null };
+  }
   // sight と無限は 1 回でも間違えたら終わり。ほかは数えるだけで、正しく入力するまで同じ段に留まる
   private get strict() { return this.sight || this.infinite; }
 
-  // sight: 次の 1 回分を作る
+  // 回数を決めた sight: 次の 1 回分を作る
   private newSet() {
     this.rows = Array.from({ length: this.settings.sightCount }, () => this.next());
     this.index = 0;
   }
 
-  // sight 以外: 表示に要る段まで作っておく (段数を決めているときは、その数まで)
+  // 段を途切れずに出すとき: 表示に要る段まで作っておく (段数を決めているときは、その数まで)
   private fill() {
     const want = this.index + this.visible;
     const upTo = this.infinite ? want : Math.min(want, this.goal);
@@ -343,13 +392,18 @@ export class PatternEngine {
     this.rows = [];
     this.index = 0;
     this.sets = 0;
-    if (this.sight) this.newSet(); else this.fill();
+    if (this.chunked) this.newSet(); else this.fill();
     this.misses = 0;
     this.result = null;
     this.pressed.clear();
     this.hitFx = null;
     this.missFx = null;
     this.failLanes = [];
+    this.fail = null;
+    this.lastMissKind = null;
+    this.log = [];
+    this.lastRow = null;
+    this.lastRowDoneAt = -Infinity;
     this.firstTimes = [];
     this.rowTimes = [];
     this.skews = [];
@@ -377,12 +431,19 @@ export class PatternEngine {
     this.onChange();
   }
 
-  private miss(lanes: string[], t: number) {
+  // extra はその段に無いのに押したレーン。prev は「入力し終えた直後の押しすぎ」(直前の段への間違いとして扱う)
+  private miss(kind: PatternMissKind, t: number, extra: string[] = [], prev = false) {
+    const row = prev && this.lastRow ? this.lastRow : this.rows[this.index];
+    const pressed = prev ? [...row] : [...this.pressed];
+    // 問題のあるレーン: 足りないときは押せなかったレーン、それ以外は余分に押したレーン
+    const lanes = kind === "short" ? row.filter(l => !this.pressed.has(l)) : extra;
     this.misses += 1;
+    this.lastMissKind = kind;
     this.missFx = { lanes, at: t };
     this.pressed.clear();
     if (this.strict) {
       this.failLanes = lanes;
+      this.fail = { kind, at: t, row, pressed, extra, prev };
       this.finish(t, true);
     } else {
       this.onChange();
@@ -403,7 +464,9 @@ export class PatternEngine {
     if (!row.includes(lane)) {
       // 回し続けている皿の入力は、直後だけ見逃す
       if (lane === "SCR" && t < this.scrGraceUntil) return;
-      this.miss([lane], t);
+      if (this.pressed.size > 0) this.miss("extra", t, [lane]);
+      else if (this.lastRow && t - this.lastRowDoneAt <= EXTRA_AFTER_MS) this.miss("extra", t, [lane], true);
+      else this.miss("wrong", t, [lane]);
       return;
     }
     if (this.pressed.has(lane)) return; // 同じ段の中の押し直しは数えない
@@ -417,15 +480,18 @@ export class PatternEngine {
     (isFirst ? this.firstTimes : this.rowTimes).push(t - this.rowShownAt);
     if (row.length > 1) this.skews.push(t - this.rowFirstPressAt);
     this.hitFx = { lanes: row, at: t };
+    this.log.push({ row, at: t, set: this.sets });
+    this.lastRow = row;
+    this.lastRowDoneAt = t;
     this.pressed.clear();
     this.index += 1;
     this.rowShownAt = t;
 
-    if (this.sight) {
+    if (this.chunked) {
       if (this.index >= this.rows.length) {
         // 1 回分を入力し終えた。決めた回数に届いたら終わり、届いていなければすぐ次の譜面を出す
         this.sets += 1;
-        if (!this.infinite && this.sets >= this.goal) { this.finish(t, false); return; }
+        if (this.sets >= this.goal) { this.finish(t, false); return; }
         this.newSet();
       }
     } else {
@@ -438,7 +504,7 @@ export class PatternEngine {
 
   // 鍵盤を離した。同時押しの途中で、先に押した鍵盤を離したら「ばらけた」とする
   onRelease(lane: string, t: number) {
-    if (this.phase === "running" && this.pressed.has(lane)) this.miss([...this.pressed], t);
+    if (this.phase === "running" && this.pressed.has(lane)) this.miss("short", t);
   }
 
   // 毎フレーム呼ぶ。時間で進む状態 (譜面を出す、同時押しの時間切れ、再挑戦の受け付け) を進める
@@ -453,7 +519,7 @@ export class PatternEngine {
       const hasScr = this.rows[this.index].includes("SCR");
       const timedOut = gap > 0 && now - this.rowFirstPressAt > (hasScr ? Math.max(gap, SCR_MIN_GAP_MS) : gap);
       const scrGone = this.pressed.has("SCR") && now - this.scrPressAt > Math.max(gap, SCR_HOLD_MS);
-      if (timedOut || scrGone) this.miss([...this.pressed], now);
+      if (timedOut || scrGone) this.miss("short", now);
     } else if (this.phase === "done" && !this.armed && now - this.lastInputAt > ARM_MS) {
       this.armed = true;
       this.onChange();

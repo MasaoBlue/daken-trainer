@@ -13,7 +13,7 @@ import type { TFn, TextKey } from "@/lib/i18n";
 import {
   CLASSIC_DIRS, CLASSIC_IDS, PATTERN_ADJACENT_COUNTS, PATTERN_CHORD_MAXES, PATTERN_KINDS, PATTERN_SIGHT_COUNTS,
   PATTERN_CHORD_GAPS, PATTERN_PITCHES, PATTERN_SIGHT_SETS, PATTERN_STREAM_COUNTS, PATTERN_VISIBLES, classicHasDir, patternGoal,
-  type ClassicDir, type ClassicId, type PatternEngine, type PatternKind, type PatternSettings,
+  type ClassicDir, type ClassicId, type PatternEngine, type PatternKind, type PatternMissKind, type PatternSettings,
 } from "@/lib/pattern";
 
 // Pattern モード: お手本の譜面 (レーンの見出しの上に固定で表示) を、下の段から順に入力する。
@@ -43,6 +43,7 @@ const CLASSIC_LABELS: Record<ClassicId, TextKey> = {
   adjacent: "patAdjacent", cross: "patCross", c4756: "pat4756",
 };
 const DIR_LABELS: Record<ClassicDir, TextKey> = { up: "patDirUp", down: "patDirDown", mixed: "patDirMixed" };
+const MISS_LABELS: Record<PatternMissKind, TextKey> = { extra: "patMissExtra", short: "patMissShort", wrong: "patMissWrong" };
 // 回数 / 段数の選択肢の表示。0 は無限
 const countLabel = (n: number) => n === 0 ? "∞" : String(n);
 
@@ -109,7 +110,9 @@ export default function PatternMode({
     + (settings.classic === "adjacent" ? settings.adjacentCount : "")
     + (classicHasDir(settings.classic) ? "・" + t(DIR_LABELS[settings.classicDir]) : "");
   const goal = settings.kind === "sight"
-    ? (singleSet ? t("patGoalSight", { n: settings.sightCount }) : t("patGoalSightSets", { n: settings.sightCount, amount }))
+    ? (singleSet ? t("patGoalSight", { n: settings.sightCount })
+      : infinite ? t("patGoalSightInf", { amount })
+      : t("patGoalSightSets", { n: settings.sightCount, amount }))
     : settings.kind === "scratch"
     ? t("patGoalScratch", { keys: side === "1P" ? "1-3" : "5-7", amount })
     : settings.kind === "chord"
@@ -121,11 +124,15 @@ export default function PatternMode({
   if (result) {
     if (settings.kind === "sight") {
       details.push([t("patFirst"), fmt(result.firstMs)], [t("patTotal"), fmt(result.totalMs)]);
+      // 間違えて終わったときは、その種類 (多い / 足りない / 誤入力)
+      if (engine.fail) details.push([t("patMiss"), t(MISS_LABELS[engine.fail.kind])]);
     } else {
       details.push([t("patPerRow"), fmt(result.avgRowMs)]);
       // 無限は間違えたところで終わるので、ミスの数は出さない
       if (!infinite) details.push([t("patMiss"), String(result.misses)]);
-      if (result.avgSkewMs !== null) details.push([t("patSkew"), fmt(result.avgSkewMs)]);
+      else if (engine.fail) details.push([t("patMiss"), t(MISS_LABELS[engine.fail.kind])]);
+      // 詳細は 3 行まで。無限は間違いの種類を優先し、同時のズレは出さない
+      if (result.avgSkewMs !== null && details.length < 3 && !infinite) details.push([t("patSkew"), fmt(result.avgSkewMs)]);
     }
   }
 
@@ -218,7 +225,10 @@ export default function PatternMode({
           {phase === "running" && stream && !infinite && (
             <div className="flex justify-between">
               <span className="text-muted-foreground">{t("patMiss")}</span>
-              <span className={cn("tabular-nums", engine.misses > 0 && "text-red-400")}>{engine.misses}</span>
+              {/* 直前の間違いの種類も添える */}
+              <span className={cn("tabular-nums", engine.misses > 0 && "text-red-400")}>
+                {engine.misses}{engine.lastMissKind && `（${t(MISS_LABELS[engine.lastMissKind])}）`}
+              </span>
             </div>
           )}
           {details.map(([k, v]) => (

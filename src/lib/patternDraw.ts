@@ -3,6 +3,10 @@
 // レーンの見出しのすぐ上に、同じレーン割りで置く。一番下の段が「次に入力する段」で、
 // 入力するとその段が光って消え、上の段が 1 段下りてくる。自分の入力は見出しの下に出るので、
 // 目線は見出しの境目に置いたままでよい。
+//
+// 入力履歴をさかのぼっている間と、結果が出ている間は、その時刻に出ていたお手本を動きなしで出す。
+// 間違えて終わったあとの時刻では、間違えた段を一番下に出して「正解と実際」を示す:
+//   押せたレーン = ノーツ + 白い枠 / 足りなかったレーン = 赤い枠だけ / その段に無いのに押したレーン = 赤いノーツ
 
 import type { LaneDef } from "../types";
 import {
@@ -25,6 +29,8 @@ export function drawPatternGuide(
   laneDefs: LaneDef[],
   width: number,
   now: number,
+  // 入力履歴をさかのぼっているときの、表示している時刻。ライブ表示なら null
+  viewT: number | null,
   // 譜面を出していない間に出す案内 (「入力で開始」)
   prompt: string,
 ) {
@@ -51,20 +57,62 @@ export function drawPatternGuide(
   };
   const baseY = H - BOTTOM_PAD;
 
-  // 間違えたレーン: レーン全体を赤く光らせる
-  const missAge = eng.missFx ? now - eng.missFx.at : Infinity;
-  // 間違えて終わったとき (sight と無限) は、結果が出ている間も原因のレーンを赤いままにする
-  const failed = eng.phase === "done" && eng.failLanes.length > 0;
-  if (eng.missFx && (missAge < PATTERN_MISS_FX_MS || failed)) {
-    const a = failed ? 0.3 : 0.45 * (1 - missAge / PATTERN_MISS_FX_MS);
+  const tintLanes = (lanes: string[], alpha: number) => {
     ctx.fillStyle = MISS_COLOR;
-    ctx.globalAlpha = Math.max(0, a);
-    for (const id of eng.missFx.lanes) {
+    ctx.globalAlpha = Math.max(0, alpha);
+    for (const id of lanes) {
       const l = laneX.get(id);
       if (l) ctx.fillRect(l.x, 0, l.w, H);
     }
     ctx.globalAlpha = 1;
+  };
+
+  // 過去を表示している間と、結果が出ている間: その時刻のお手本を動きなしで出す
+  if (viewT !== null || eng.phase === "done") {
+    const view = eng.viewAt(viewT ?? now);
+    const fail = view.fail;
+    // 間違えたあとの時刻: 問題のあるレーン (足りなかった / 余分に押した) を赤くする
+    if (fail) tintLanes(fail.kind === "short" ? fail.row.filter(l => !fail.pressed.includes(l)) : fail.extra, 0.3);
+    for (let j = Math.min(eng.visible, view.rows.length) - 1; j >= 0; j--) {
+      const yBottom = baseY - j * pitch;
+      const marked = j === 0 && fail !== null;
+      for (const id of view.rows[j]) {
+        const r = noteRect(id, yBottom);
+        if (!r) continue;
+        const hit = marked && fail.pressed.includes(id);
+        if (marked && fail.kind === "short" && !hit) {
+          // 足りなかったレーン: 赤い枠だけ
+          ctx.strokeStyle = MISS_COLOR; ctx.lineWidth = 2;
+          ctx.strokeRect(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
+          continue;
+        }
+        ctx.globalAlpha = j === 0 ? 1 : 0.6;
+        ctx.fillStyle = r.color;
+        ctx.fillRect(r.x, r.y, r.w, r.h);
+        ctx.globalAlpha = 1;
+        if (hit) {
+          ctx.strokeStyle = "#fff"; ctx.lineWidth = 2;
+          ctx.strokeRect(r.x - 1, r.y - 1, r.w + 2, r.h + 2);
+        }
+      }
+      // その段に無いのに押したレーン: 赤いノーツ
+      if (marked) {
+        ctx.fillStyle = MISS_COLOR;
+        for (const id of fail.extra) {
+          const r = noteRect(id, yBottom);
+          if (r) ctx.fillRect(r.x, r.y, r.w, r.h);
+        }
+      }
+    }
+    const verdict = eng.phase === "done" ? eng.result?.verdict : null;
+    ctx.fillStyle = verdict === "failed" || fail ? MISS_COLOR : verdict ? CLEAR_COLOR : "#a1a1aa";
+    ctx.fillRect(0, H - 2, width, 2);
+    return;
   }
+
+  // 間違えたレーン: レーン全体を赤く光らせる
+  const missAge = eng.missFx ? now - eng.missFx.at : Infinity;
+  if (eng.missFx && missAge < PATTERN_MISS_FX_MS) tintLanes(eng.missFx.lanes, 0.45 * (1 - missAge / PATTERN_MISS_FX_MS));
 
   if (eng.phase === "ready" || eng.phase === "countdown") {
     ctx.fillStyle = eng.phase === "ready" ? "#d4d4d8" : "#71717a";
@@ -81,7 +129,7 @@ export function drawPatternGuide(
       const row = eng.rows[eng.index + j];
       const yBottom = baseY - j * pitch - drop;
       // 次に入力する段 (一番下) だけを明るく、その上は少し暗くする
-      const dim = eng.phase === "done" ? 0.45 : j === 0 ? 1 : 0.6;
+      const dim = j === 0 ? 1 : 0.6;
       for (const id of row) {
         const r = noteRect(id, yBottom);
         if (!r) continue;
@@ -113,8 +161,7 @@ export function drawPatternGuide(
     }
   }
 
-  // 一番下の線 (ここが入力の位置)。結果が出ている間は判定の色にする
-  const verdict = eng.phase === "done" ? eng.result?.verdict : null;
-  ctx.fillStyle = verdict === "failed" ? MISS_COLOR : verdict ? CLEAR_COLOR : "#a1a1aa";
+  // 一番下の線 (ここが入力の位置)
+  ctx.fillStyle = "#a1a1aa";
   ctx.fillRect(0, H - 2, width, 2);
 }

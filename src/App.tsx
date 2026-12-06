@@ -2741,12 +2741,24 @@ export default function App() {
             return mt !== undefined ? { laneId: me?.lanes?.[0] ?? graphLaneRef.current, t: mt } : null;
           })());
         if (patternOn) {
+          // 間違えて終わった時刻に、赤い横線を引く (さかのぼったあとで、どこで終わったかを見失わないように)
+          const failedAt = patternEngine.failedAt;
+          if (failedAt !== null) {
+            const msPerPx = (greenNumRef.current * 1000 / 600) / (CANVAS_H - 1 - HEADER_H);
+            const y = Math.round(HEADER_H + (viewNowMs - failedAt) / msPerPx);
+            if (y >= HEADER_H && y < CANVAS_H) {
+              ctxRef.current.fillStyle = "#f87171";
+              ctxRef.current.fillRect(0, y, canvasRef.current.width, 1);
+            }
+          }
           ctxRef.current.restore();
           ctxRef.current.save();
           ctxRef.current.beginPath();
           ctxRef.current.rect(0, 0, canvasRef.current.width, patternBandH(patternEngine.settings.pitch));
           ctxRef.current.clip();
-          drawPatternGuide(ctxRef.current, patternEngine, orderedLanes, canvasRef.current.width, nowMs, patternPromptRef.current);
+          // 入力履歴をさかのぼっている間は、その時刻に出ていたお手本を出す
+          drawPatternGuide(ctxRef.current, patternEngine, orderedLanes, canvasRef.current.width, nowMs,
+            pb.mode === "live" ? null : viewNowMs, patternPromptRef.current);
           ctxRef.current.restore();
         }
       }
