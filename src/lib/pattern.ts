@@ -99,6 +99,9 @@ const SCR_MIN_GAP_MS = 90;
 // スクラッチを含む段を入力した直後は、回し続けている皿の入力を次の段の誤入力にしない
 const SCR_GRACE_MS = 150;
 
+// 間違えて終わったとき、入力履歴のレーンを止めるまでの時間 (最後の入力がレーンに見えるように、少し待つ)
+export const PATTERN_FREEZE_DELAY_MS = 50;
+
 // 演出の長さ (描画側が使う)
 export const PATTERN_DROP_MS = 90;   // 上の段が 1 段下りてくる時間
 export const PATTERN_HIT_FX_MS = 220; // 入力できた段の光
@@ -281,6 +284,8 @@ export class PatternEngine {
   private skews: number[] = [];
   // 画面 (カード) に出す値が変わったときに呼ぶ
   onChange: () => void = () => {};
+  // 新しい譜面を始めたときに呼ぶ (間違えて止めた入力履歴の表示を、ライブに戻すため)
+  onStart: () => void = () => {};
 
   configure(settings: PatternSettings, side: "1P" | "2P") {
     this.settings = settings;
@@ -315,6 +320,8 @@ export class PatternEngine {
   // 入力できた量 (goal と同じ単位)
   get count() { return this.sight ? this.sets : this.index; }
   get visible() { return patternVisible(this.settings); }
+  // 間違えて終わったときの、その時刻 (それ以外は null)
+  get failedAt() { return this.phase === "done" && this.failLanes.length > 0 ? this.missFx?.at ?? null : null; }
   // sight と無限は 1 回でも間違えたら終わり。ほかは数えるだけで、正しく入力するまで同じ段に留まる
   private get strict() { return this.sight || this.infinite; }
 
@@ -349,6 +356,7 @@ export class PatternEngine {
     this.phase = "countdown";
     this.revealAt = t + REVEAL_DELAY_MS;
     this.scrGraceUntil = -Infinity;
+    this.onStart();
     this.onChange();
   }
 

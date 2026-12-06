@@ -48,7 +48,7 @@ import { ModeSelect } from "./components/ModeSelect";
 import PatternMode from "./components/PatternMode";
 import VideoPanel, { VIDEO_W } from "./components/VideoPanel";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
-import { PatternEngine, PATTERN_DEFAULTS, normalizePatternSettings, type PatternSettings } from "./lib/pattern";
+import { PatternEngine, PATTERN_DEFAULTS, PATTERN_FREEZE_DELAY_MS, normalizePatternSettings, type PatternSettings } from "./lib/pattern";
 import { drawPatternGuide, patternBandH } from "./lib/patternDraw";
 import { InputMonitor } from "./components/InputMonitor";
 
@@ -1447,6 +1447,8 @@ export default function App() {
   const patternEngineRef = useRef<PatternEngine | null>(null);
   if (patternEngineRef.current === null) patternEngineRef.current = new PatternEngine();
   const patternEngine = patternEngineRef.current;
+  // Pattern で間違えて終わったとき、入力履歴のレーンを止めた「間違えた時刻」(同じ終わりで 2 度止めないため)
+  const patternFrozenAtRef = useRef<number | null>(null);
   // 動画と見比べる (Free)。欄を出している間はウィンドウの幅を広げる
   const [videoSettings, setVideoSettings] = useState<VideoSettings>(VIDEO_DEFAULTS);
   const showVideo = appMode === "free" && videoSettings.on;
@@ -1882,6 +1884,18 @@ export default function App() {
     });
   }, [updateConfig]);
 
+  // Pattern: 新しい譜面が始まったら、止めていた入力履歴のレーンをライブに戻す
+  useEffect(() => {
+    patternEngine.onStart = () => {
+      if (playbackRef.current.mode === "live") return;
+      chartLinkSavedRef.current = null;
+      pausedMaxMsRef.current = null;
+      playbackRef.current = { mode: "live", viewMs: performance.now() - startRef.current, startedAt: 0 };
+      setMode("live");
+    };
+    return () => { patternEngine.onStart = () => {}; };
+  }, [patternEngine]);
+
   const handlePatternSettingsChange = useCallback((s: PatternSettings) => {
     setPatternSettings(s);
     updateConfig("modes", { pattern: s });
@@ -2154,7 +2168,10 @@ export default function App() {
 
       // 過去を表示している (停止 / 再生) 間に入力が来たら、ライブ表示に戻す。
       // グラフの点に乗せてレーンを一時的に動かしている間も同じ (戻す先の状態も捨てる)
-      if (ev.kind !== "ButtonUp" && playbackRef.current.mode !== "live") {
+      // Pattern の結果を表示している間は戻さない (間違えた瞬間で止めたレーンを、続けて押した入力で流さないため)。
+      // 新しい譜面が始まったときに、エンジンの onStart で戻す
+      if (ev.kind !== "ButtonUp" && playbackRef.current.mode !== "live"
+        && !(appModeRef.current === "pattern" && patternEngine.phase === "done")) {
         chartLinkSavedRef.current = null;
         pausedMaxMsRef.current = null;
         playbackRef.current = { mode: "live", viewMs: nowJs, startedAt: 0 };
@@ -2700,6 +2717,16 @@ export default function App() {
         const patternOn = appModeRef.current === "pattern";
         if (patternOn) {
           patternEngine.tick(nowMs);
+          // 間違えて終わったら、少し待ってから入力履歴のレーンをその位置で止める (何を押したかを見られるように)
+          const failedAt = patternEngine.failedAt;
+          if (failedAt !== null && patternFrozenAtRef.current !== failedAt && nowMs >= failedAt + PATTERN_FREEZE_DELAY_MS) {
+            patternFrozenAtRef.current = failedAt;
+            if (playbackRef.current.mode === "live") {
+              pausedMaxMsRef.current = nowMs;
+              playbackRef.current = { mode: "paused", viewMs: nowMs, startedAt: 0 };
+              setMode("paused");
+            }
+          }
           ctxRef.current.save();
           ctxRef.current.translate(0, patternBandH(patternEngine.settings.pitch));
         }
