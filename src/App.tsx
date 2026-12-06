@@ -187,6 +187,9 @@ function firstSpanFrom(spans: Span[], t: number): number {
   return lo;
 }
 
+// 赤い枠で囲むノーツを探すとき、指定の時刻よりこの時間だけ後に始まったノーツまで含める
+const FRAME_SLACK_MS = 30;
+
 function drawTimeline(
   ctx: CanvasRenderingContext2D,
   channels: Channel[],
@@ -204,6 +207,8 @@ function drawTimeline(
   gridSub: 4 | 8 | 16,
   // グラフでマウスを乗せている点に対応する入力 (そのノーツだけを明るく残し、ほかを暗くする)。無ければ null
   mark: { laneId: string; t: number } | null,
+  // 赤い枠で囲むノーツ (Pattern で間違いのもとになった入力)。レーンごとに、時刻 t までに始まった最後のノーツを囲む
+  frames: ReadonlyArray<{ laneId: string; t: number }> | null = null,
 ) {
   ctx.clearRect(0, 0, width, CANVAS_H);
   ctx.fillStyle = "#111";
@@ -312,6 +317,13 @@ function drawTimeline(
         const startMarkerTop    = Math.max(startMarkerBottom - TICK_H, HEADER_H);
         if (startMarkerBottom > startMarkerTop) {
           ctx.fillStyle = color; ctx.fillRect(lx, startMarkerTop, lw, startMarkerBottom - startMarkerTop);
+          // 間違いのもとになったノーツ: 赤い枠で囲む (検知の時刻のずれを見込んで、少し後に始まったものまで含める)
+          const frame = frames?.find(f => f.laneId === lane.id);
+          if (frame && span.start <= frame.t + FRAME_SLACK_MS
+            && (si + 1 >= spans.length || spans[si + 1].start > frame.t + FRAME_SLACK_MS)) {
+            ctx.strokeStyle = "#f87171"; ctx.lineWidth = 2;
+            ctx.strokeRect(lx - 1, startMarkerTop - 1, lw + 2, startMarkerBottom - startMarkerTop + 2);
+          }
         }
       }
       if (span.end !== null) {
@@ -2739,18 +2751,14 @@ export default function App() {
             const me = hi !== null ? intervalHistoryRef.current[hi] : undefined;
             const mt = me?.t;
             return mt !== undefined ? { laneId: me?.lanes?.[0] ?? graphLaneRef.current, t: mt } : null;
-          })());
+          })(),
+          // Pattern で間違えて終わったとき: 間違いのもとになった入力のノーツを赤い枠で囲む
+          // (足りなかったときは、押せていたレーンのノーツ。それ以外は、余分に押したレーンのノーツ)
+          patternOn && patternEngine.fail
+            ? (patternEngine.fail.kind === "short" ? patternEngine.fail.pressed : patternEngine.fail.extra)
+                .map(laneId => ({ laneId, t: patternEngine.fail!.at }))
+            : null);
         if (patternOn) {
-          // 間違えて終わった時刻に、赤い横線を引く (さかのぼったあとで、どこで終わったかを見失わないように)
-          const failedAt = patternEngine.failedAt;
-          if (failedAt !== null) {
-            const msPerPx = (greenNumRef.current * 1000 / 600) / (CANVAS_H - 1 - HEADER_H);
-            const y = Math.round(HEADER_H + (viewNowMs - failedAt) / msPerPx);
-            if (y >= HEADER_H && y < CANVAS_H) {
-              ctxRef.current.fillStyle = "#f87171";
-              ctxRef.current.fillRect(0, y, canvasRef.current.width, 1);
-            }
-          }
           ctxRef.current.restore();
           ctxRef.current.save();
           ctxRef.current.beginPath();
