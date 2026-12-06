@@ -53,7 +53,8 @@ export function drawPatternGuide(
 
   // 間違えたレーン: レーン全体を赤く光らせる
   const missAge = eng.missFx ? now - eng.missFx.at : Infinity;
-  const failed = eng.phase === "done" && eng.result?.verdict === "failed";
+  // 間違えて終わったとき (sight と無限) は、結果が出ている間も原因のレーンを赤いままにする
+  const failed = eng.phase === "done" && eng.failLanes.length > 0;
   if (eng.missFx && (missAge < PATTERN_MISS_FX_MS || failed)) {
     const a = failed ? 0.3 : 0.45 * (1 - missAge / PATTERN_MISS_FX_MS);
     ctx.fillStyle = MISS_COLOR;

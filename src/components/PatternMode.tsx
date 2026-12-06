@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
@@ -10,14 +11,15 @@ import { cn } from "@/lib/utils";
 import { emphasize } from "@/lib/emphasize";
 import type { TFn, TextKey } from "@/lib/i18n";
 import {
-  CLASSIC_IDS, PATTERN_CHORD_MAXES, PATTERN_KINDS, PATTERN_SIGHT_COUNTS, PATTERN_STREAM_COUNTS,
-  PATTERN_VISIBLES, patternTotal,
-  type ClassicId, type PatternEngine, type PatternKind, type PatternSettings,
+  CLASSIC_DIRS, CLASSIC_IDS, PATTERN_ADJACENT_COUNTS, PATTERN_CHORD_MAXES, PATTERN_KINDS, PATTERN_SIGHT_COUNTS,
+  PATTERN_SIGHT_SETS, PATTERN_STREAM_COUNTS, PATTERN_VISIBLES, classicHasDir, patternGoal,
+  type ClassicDir, type ClassicId, type PatternEngine, type PatternKind, type PatternSettings,
 } from "@/lib/pattern";
 
 // Pattern モード: お手本の譜面 (レーンの見出しの上に固定で表示) を、下の段から順に入力する。
 // 進行と判定は PatternEngine (lib/pattern.ts)、お手本の描画は App の描画ループ (lib/patternDraw.ts) が行い、
 // このカードは設定と結果の表示だけを受け持つ。Start ボタンは無く、最初の入力で始まる。
+// 途中でやめるときは、進行中だけ出る「キャンセル」を押す。
 
 interface PatternModeProps {
   // 任意レーンのカウント済み入力ごとに発火 (鍵盤は押した瞬間、スクラッチは 1 回の入力ごと)
@@ -37,8 +39,12 @@ const KIND_LABELS: Record<PatternKind, TextKey> = {
   sight: "patKindSight", scratch: "patKindScratch", chord: "patKindChord", classic: "patKindClassic",
 };
 const CLASSIC_LABELS: Record<ClassicId, TextKey> = {
-  stairs: "patStairs", double: "patDouble", cross: "patCross", spiral: "patSpiral", c4756: "pat4756",
+  stairs: "patStairs", double: "patDouble", spiral: "patSpiral", white: "patWhite", black: "patBlack",
+  adjacent: "patAdjacent", cross: "patCross", c4756: "pat4756",
 };
+const DIR_LABELS: Record<ClassicDir, TextKey> = { up: "patDirUp", down: "patDirDown", mixed: "patDirMixed" };
+// 回数 / 段数の選択肢の表示。0 は無限
+const countLabel = (n: number) => n === 0 ? "∞" : String(n);
 
 const fmt = (ms: number | null) => ms === null ? "—" : `${Math.round(ms)}ms`;
 
@@ -63,9 +69,14 @@ export default function PatternMode({
 
   const { phase, armed, result } = engine;
   const locked = phase === "countdown" || phase === "running";
-  const total = patternTotal(settings);
-  const shown = phase === "ready" ? 0 : engine.index;
   const stream = settings.kind !== "sight";
+  // 入力する量 (認識は譜面の回数、ほかは段数)。0 は無限
+  const goalCount = patternGoal(settings);
+  const infinite = goalCount === 0;
+  // 進捗に出す数。認識を 1 回だけやるときは、回数 (0 か 1) ではなくノーツの数で見せる
+  const singleSet = !stream && goalCount === 1;
+  const total = singleSet ? settings.sightCount : goalCount;
+  const shown = phase === "ready" ? 0 : singleSet ? engine.index : engine.count;
   const set = (patch: Partial<PatternSettings>) => onSettingsChange({ ...settings, ...patch });
 
   const row = (label: string, control: ReactNode) => (
@@ -89,13 +100,18 @@ export default function PatternMode({
     </Select>
   );
 
+  const amount = infinite ? t("patAmountInf") : t(stream ? "patAmountRows" : "patAmountSets", { n: goalCount });
+  // 定番の形の呼び名: 形 + (隣接同時は同時に押す数) + 向き
+  const classicName = t(CLASSIC_LABELS[settings.classic])
+    + (settings.classic === "adjacent" ? settings.adjacentCount : "")
+    + (classicHasDir(settings.classic) ? "・" + t(DIR_LABELS[settings.classicDir]) : "");
   const goal = settings.kind === "sight"
-    ? t("patGoalSight", { n: total })
+    ? (singleSet ? t("patGoalSight", { n: settings.sightCount }) : t("patGoalSightSets", { n: settings.sightCount, amount }))
     : settings.kind === "scratch"
-    ? t("patGoalScratch", { keys: side === "1P" ? "1-3" : "5-7", n: total })
+    ? t("patGoalScratch", { keys: side === "1P" ? "1-3" : "5-7", amount })
     : settings.kind === "chord"
-    ? t("patGoalChord", { n: total })
-    : t("patGoalClassic", { name: t(CLASSIC_LABELS[settings.classic]), n: total });
+    ? t("patGoalChord", { amount })
+    : t("patGoalClassic", { name: classicName, amount });
 
   // 結果の詳細 (最大 3 行)。認識の練習は「出てから押すまで」、ほかは「1 段あたり」を主に見る
   const details: [string, string][] = [];
@@ -103,7 +119,9 @@ export default function PatternMode({
     if (settings.kind === "sight") {
       details.push([t("patFirst"), fmt(result.firstMs)], [t("patTotal"), fmt(result.totalMs)]);
     } else {
-      details.push([t("patPerRow"), fmt(result.avgRowMs)], [t("patMiss"), String(result.misses)]);
+      details.push([t("patPerRow"), fmt(result.avgRowMs)]);
+      // 無限は間違えたところで終わるので、ミスの数は出さない
+      if (!infinite) details.push([t("patMiss"), String(result.misses)]);
       if (result.avgSkewMs !== null) details.push([t("patSkew"), fmt(result.avgSkewMs)]);
     }
   }
@@ -115,14 +133,16 @@ export default function PatternMode({
         {/* 種類 */}
         {row(t("patKind"), smallSelect(settings.kind, PATTERN_KINDS, k => t(KIND_LABELS[k]), kind => set({ kind }), "w-[96px]"))}
 
-        {/* 種類ごとの設定。行数は種類で変わるので、一番多い種類 (4 行) の高さで固定する */}
-        <div className="h-[124px] flex flex-col gap-1">
+        {/* 種類ごとの設定。行数は種類で変わるので、一番多い種類 (定番の形の隣接同時 = 5 行) の高さで固定する */}
+        <div className="h-[156px] flex flex-col gap-1">
           {settings.kind === "sight" && row(t("patNotes"), (
             <Segmented
               options={PATTERN_SIGHT_COUNTS} value={settings.sightCount} disabled={locked}
               onChange={(sightCount) => set({ sightCount })} className="w-[84px]"
             />
           ))}
+          {settings.kind === "sight" && row(t("patSets"),
+            smallSelect(settings.sightSets, PATTERN_SIGHT_SETS, countLabel, sightSets => set({ sightSets })))}
           {settings.kind === "chord" && row(t("patChordMax"), (
             <Segmented
               options={PATTERN_CHORD_MAXES} value={settings.chordMax} disabled={locked}
@@ -130,7 +150,15 @@ export default function PatternMode({
             />
           ))}
           {settings.kind === "classic" && row(t("patShape"),
-            smallSelect(settings.classic, CLASSIC_IDS, c => t(CLASSIC_LABELS[c]), classic => set({ classic }), "w-[100px]"))}
+            smallSelect(settings.classic, CLASSIC_IDS, c => t(CLASSIC_LABELS[c]), classic => set({ classic }), "w-[118px]"))}
+          {settings.kind === "classic" && classicHasDir(settings.classic) && row(t("patDir"), (
+            <Segmented
+              options={CLASSIC_DIRS} value={settings.classicDir} disabled={locked} label={d => t(DIR_LABELS[d])}
+              onChange={(classicDir) => set({ classicDir })} className="w-[108px]"
+            />
+          ))}
+          {settings.kind === "classic" && settings.classic === "adjacent" && row(t("patAdjCount"),
+            smallSelect(settings.adjacentCount, PATTERN_ADJACENT_COUNTS, n => String(n), adjacentCount => set({ adjacentCount })))}
           {(settings.kind === "sight" || settings.kind === "chord") && (
             <div className="h-7 flex items-center gap-2">
               <Checkbox
@@ -141,7 +169,7 @@ export default function PatternMode({
             </div>
           )}
           {stream && row(t("patRows"),
-            smallSelect(settings.streamCount, PATTERN_STREAM_COUNTS, n => String(n), streamCount => set({ streamCount })))}
+            smallSelect(settings.streamCount, PATTERN_STREAM_COUNTS, countLabel, streamCount => set({ streamCount })))}
           {stream && row(t("patVisible"), (
             <Segmented
               options={PATTERN_VISIBLES} value={settings.visible} disabled={locked}
@@ -150,8 +178,8 @@ export default function PatternMode({
           ))}
         </div>
 
-        {/* 目的: 今の設定で何をすればよいか */}
-        <div className="whitespace-pre-line text-xs leading-relaxed rounded-md bg-muted px-2 py-1.5 text-zinc-300 min-h-[52px]">
+        {/* 目的: 今の設定で何をすればよいか。行数は種類で変わるので、一番多い 3 行の高さで固定する */}
+        <div className="whitespace-pre-line text-xs leading-relaxed rounded-md bg-muted px-2 py-1.5 text-zinc-300 min-h-[71px]">
           {emphasize(goal)}
         </div>
 
@@ -159,13 +187,15 @@ export default function PatternMode({
         <div className="border-t border-border pt-2">
           <div className={cn(
             "text-3xl font-bold tabular-nums text-center leading-tight",
-            locked || shown > 0 ? "text-foreground" : "text-zinc-700",
+            locked || result || shown > 0 ? "text-foreground" : "text-zinc-700",
           )}>
-            {shown > 0 ? shown : "—"}
-            <span className="text-sm font-normal text-muted-foreground"> / {total}</span>
+            {/* 結果が出ているときは、0 でも数を出す (無限を 1 つも入力できずに終えたとき) */}
+            {result || shown > 0 ? shown : "—"}
+            <span className="text-sm font-normal text-muted-foreground"> / {infinite ? "∞" : total}</span>
           </div>
+          {/* 無限は終わりが無いので、バーは空のままにする (高さは変えない) */}
           <div className="h-1 mt-1.5 rounded-full bg-muted overflow-hidden">
-            <div className="h-full bg-primary" style={{ width: `${Math.min(100, (shown / total) * 100)}%` }} />
+            <div className="h-full bg-primary" style={{ width: infinite ? 0 : `${Math.min(100, (shown / total) * 100)}%` }} />
           </div>
         </div>
 
@@ -180,7 +210,7 @@ export default function PatternMode({
             </div>
           )}
           {/* 進行中のミスの数 (ミスで終わらない種類だけ) */}
-          {phase === "running" && stream && (
+          {phase === "running" && stream && !infinite && (
             <div className="flex justify-between">
               <span className="text-muted-foreground">{t("patMiss")}</span>
               <span className={cn("tabular-nums", engine.misses > 0 && "text-red-400")}>{engine.misses}</span>
@@ -192,6 +222,16 @@ export default function PatternMode({
               <span className="tabular-nums">{v}</span>
             </div>
           ))}
+          {/* 途中でやめる (入力待ちに戻す)。進行中だけ出す */}
+          {locked && (
+            <Button
+              variant="secondary" size="sm"
+              className="h-7 mt-1 text-xs border bg-[#2b2b2f] hover:bg-zinc-600 border-zinc-400 text-white"
+              onClick={() => engine.cancel()}
+            >
+              {t("cancel")}
+            </Button>
+          )}
           {phase === "ready" && <span className="animate-pulse text-center">{t("promptStart")}</span>}
           {phase === "done" && (armed ? (
             <span className="animate-pulse text-center">{t("promptRetry")}</span>

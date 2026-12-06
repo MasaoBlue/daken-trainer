@@ -8,31 +8,47 @@
 //   countdown … REVEAL_DELAY_MS 待ってから譜面を出す (出した瞬間から時間を計る = 認識の時間も含める)
 //   running   … 一番下の段のレーンをすべて入力すると、その段が消えて次へ
 //   done      … 結果を表示。手を止めると (armed)、次の入力で新しい譜面が始まる
+//
+// 入力する量は、回数 (sight は譜面の回数、ほかは段数) か「無限」を選ぶ。
+// 無限は終わりが無く、間違えたところで終わる (何回 / 何段続けられたかを競う)。
+// sight は 1 回分 (sightCount 個) を入力し終えると、すぐ次のランダムな譜面を出す
 
 export type PatternKind = "sight" | "scratch" | "chord" | "classic";
 export const PATTERN_KINDS: ReadonlyArray<PatternKind> = ["sight", "scratch", "chord", "classic"];
 
-export type ClassicId = "stairs" | "double" | "cross" | "spiral" | "c4756";
-export const CLASSIC_IDS: ReadonlyArray<ClassicId> = ["stairs", "double", "cross", "spiral", "c4756"];
+// 定番の形。stairs〜adjacent は「階段」の仲間で、向き (上り / 下り / 連続) を選べる
+export type ClassicId = "stairs" | "double" | "spiral" | "white" | "black" | "adjacent" | "cross" | "c4756";
+export const CLASSIC_IDS: ReadonlyArray<ClassicId> = ["stairs", "double", "spiral", "white", "black", "adjacent", "cross", "c4756"];
+// 向き: up = 左から右へ繰り返す / down = 右から左へ繰り返す / mixed = 上り下りを不規則に折り返しながら続ける
+export type ClassicDir = "up" | "down" | "mixed";
+export const CLASSIC_DIRS: ReadonlyArray<ClassicDir> = ["up", "down", "mixed"];
+export const classicHasDir = (c: ClassicId) => c !== "cross" && c !== "c4756";
 
 // Pattern モードの設定 (App が保持し、config.json に保存する)
 export interface PatternSettings {
   kind: PatternKind;
   sightCount: number;    // sight: 1 回に出すノーツの数 (全部を一度に表示する)
-  streamCount: number;   // sight 以外: 1 回に入力する段の数
+  sightSets: number;     // sight: 譜面を何回続けるか (0 = 無限)
+  streamCount: number;   // sight 以外: 入力する段の数 (0 = 無限)
   visible: number;       // sight 以外: 一度に見せる段の数 (1〜3)
   includeScr: boolean;   // sight / chord: スクラッチを混ぜるか
   chordMax: number;      // chord: 同時押しの最大数 (2〜4)
   classic: ClassicId;    // classic: 形
+  classicDir: ClassicDir; // classic: 向き (階段の仲間だけ)
+  adjacentCount: number; // classic の adjacent: 同時に押す数 (2〜6)
 }
 
 export const PATTERN_SIGHT_COUNTS: ReadonlyArray<number> = [5, 7];
-export const PATTERN_STREAM_COUNTS: ReadonlyArray<number> = [10, 20, 30, 50];
+// 0 は無限
+export const PATTERN_SIGHT_SETS: ReadonlyArray<number> = [1, 3, 5, 10, 0];
+export const PATTERN_STREAM_COUNTS: ReadonlyArray<number> = [10, 20, 30, 50, 0];
+export const PATTERN_ADJACENT_COUNTS: ReadonlyArray<number> = [2, 3, 4, 5, 6];
 export const PATTERN_VISIBLES: ReadonlyArray<number> = [1, 2, 3];
 export const PATTERN_CHORD_MAXES: ReadonlyArray<number> = [2, 3, 4];
 
 export const PATTERN_DEFAULTS: PatternSettings = {
-  kind: "sight", sightCount: 7, streamCount: 20, visible: 3, includeScr: false, chordMax: 2, classic: "double",
+  kind: "sight", sightCount: 7, sightSets: 0, streamCount: 20, visible: 3, includeScr: false, chordMax: 2,
+  classic: "stairs", classicDir: "up", adjacentCount: 2,
 };
 
 // 設定ファイルの値を、使える値に直す (項目が無い・範囲外のときは既定値)
@@ -43,11 +59,14 @@ export function normalizePatternSettings(raw: Partial<PatternSettings> | undefin
   return {
     kind: pick(raw?.kind, PATTERN_KINDS, d.kind),
     sightCount: pick(raw?.sightCount, PATTERN_SIGHT_COUNTS, d.sightCount),
+    sightSets: pick(raw?.sightSets, PATTERN_SIGHT_SETS, d.sightSets),
     streamCount: pick(raw?.streamCount, PATTERN_STREAM_COUNTS, d.streamCount),
     visible: pick(raw?.visible, PATTERN_VISIBLES, d.visible),
     includeScr: typeof raw?.includeScr === "boolean" ? raw.includeScr : d.includeScr,
     chordMax: pick(raw?.chordMax, PATTERN_CHORD_MAXES, d.chordMax),
     classic: pick(raw?.classic, CLASSIC_IDS, d.classic),
+    classicDir: pick(raw?.classicDir, CLASSIC_DIRS, d.classicDir),
+    adjacentCount: pick(raw?.adjacentCount, PATTERN_ADJACENT_COUNTS, d.adjacentCount),
   };
 }
 
@@ -93,33 +112,55 @@ function pickSome<T>(items: ReadonlyArray<T>, n: number, rand: () => number): T[
   return out;
 }
 
-// 定番の形。数字は鍵盤の番号で、1 要素が 1 段 (配列なら同時押し)。最後まで行ったら最初に戻る
-const CLASSIC_SEQS: Record<ClassicId, ReadonlyArray<number | number[]>> = {
-  // 階段: 端から端まで上って下りる
-  stairs: [1, 2, 3, 4, 5, 6, 7, 6, 5, 4, 3, 2],
-  // 二重階段: 3 つ離れた 2 本の階段を交互に
-  double: [1, 4, 2, 5, 3, 6, 4, 7, 3, 6, 2, 5],
+// 階段の仲間の「段の並び」。左 (1 鍵側) から右へ順に並べたもので、数字は鍵盤の番号 (1 要素が 1 段)
+function classicSteps(s: PatternSettings): number[][] {
+  switch (s.classic) {
+    // 階段: 1 ノーツずつ、隣のレーンへ
+    case "stairs": return [[1], [2], [3], [4], [5], [6], [7]];
+    // 二重階段: 同じ色の 2 つ (1+3、2+4 …) の同時押しを、隣へずらしていく
+    case "double": return [[1, 3], [2, 4], [3, 5], [4, 6], [5, 7]];
+    // 螺旋階段: 3 つ離れた 2 つ (1+4、2+5 …) の同時押しを、隣へずらしていく
+    case "spiral": return [[1, 4], [2, 5], [3, 6], [4, 7]];
+    // 単色階段: 白鍵だけ / 黒鍵だけを階段に見立てる
+    case "white": return [[1], [3], [5], [7]];
+    case "black": return [[2], [4], [6]];
+    // 隣接同時: 隣り合う adjacentCount 個の同時押しを、隣へずらしていく
+    case "adjacent": {
+      const n = s.adjacentCount;
+      return Array.from({ length: 8 - n }, (_, i) => Array.from({ length: n }, (_, j) => i + 1 + j));
+    }
+    default: return [];
+  }
+}
+
+// 決まった並びを繰り返す形。最後まで行ったら最初に戻る
+const CLASSIC_FIXED: Partial<Record<ClassicId, ReadonlyArray<number[]>>> = {
   // X型: 両端から中央へ寄って、また開く
-  cross: [1, 7, 2, 6, 3, 5, 4, 5, 3, 6, 2, 7],
-  // 螺旋階段: 2 つ進んで 1 つ戻る
-  spiral: [1, 3, 2, 4, 3, 5, 4, 6, 5, 7, 5, 6, 4, 5, 3, 4, 2, 3],
+  cross: [[1], [7], [2], [6], [3], [5], [4], [5], [3], [6], [2], [7]],
   // 47-56: 4+7 と 5+6 の同時押しを交互に
   c4756: [[4, 7], [5, 6]],
 };
 
-export function generatePattern(s: PatternSettings, side: "1P" | "2P", rand: () => number = Math.random): PatternRow[] {
-  const rows: PatternRow[] = [];
-  const push = (make: () => PatternRow) => {
-    // 同じ段が続くと「次の段に進んだ」ことが見て分からないので、直前と同じ段は避ける
+// 連続 (mixed) で、端以外の段で向きを変える確率
+const MIXED_TURN = 0.35;
+
+// 段を 1 つずつ作る関数を返す。呼ぶたびに次の段が出て、終わりは無い
+export function makeRowSource(s: PatternSettings, side: "1P" | "2P", rand: () => number = Math.random): () => PatternRow {
+  let prev: PatternRow | null = null;
+  // 同じ段が続くと「次の段に進んだ」ことが見て分からないので、直前と同じ段は避ける
+  const distinct = (make: () => PatternRow) => () => {
     let row = make();
-    for (let i = 0; i < 8 && rows.length > 0 && sameRow(row, rows[rows.length - 1]); i++) row = make();
-    rows.push(row);
+    for (let i = 0; i < 8 && prev !== null && sameRow(row, prev); i++) row = make();
+    prev = row;
+    return row;
   };
+  const toRow = (keys: ReadonlyArray<number>) => keys.map(n => `KEY${n}`);
 
   if (s.kind === "sight") {
     const lanes = s.includeScr ? ["SCR", ...KEYS] : KEYS;
-    for (let i = 0; i < s.sightCount; i++) push(() => [pickOne(lanes, rand)]);
-  } else if (s.kind === "scratch") {
+    return distinct(() => [pickOne(lanes, rand)]);
+  }
+  if (s.kind === "scratch") {
     // 皿の隣の 3 鍵 (1P は 1〜3、2P は 5〜7) と皿の組み合わせ
     const near = side === "1P" ? ["KEY1", "KEY2", "KEY3"] : ["KEY5", "KEY6", "KEY7"];
     const makers: (() => PatternRow)[] = [
@@ -130,27 +171,52 @@ export function generatePattern(s: PatternSettings, side: "1P" | "2P", rand: () 
       () => ["SCR", ...pickSome(near, 2, rand)],
       () => pickSome(near, 2, rand),
     ];
-    for (let i = 0; i < s.streamCount; i++) push(() => pickOne(makers, rand)());
-  } else if (s.kind === "chord") {
-    for (let i = 0; i < s.streamCount; i++) {
-      push(() => {
-        const n = 2 + Math.floor(rand() * (s.chordMax - 1));
-        const keys = pickSome(KEYS, n, rand);
-        return s.includeScr && rand() < 0.3 ? ["SCR", ...keys] : keys;
-      });
-    }
-  } else {
-    const seq = CLASSIC_SEQS[s.classic];
-    for (let i = 0; i < s.streamCount; i++) {
-      const e = seq[i % seq.length];
-      rows.push((Array.isArray(e) ? e : [e]).map(n => `KEY${n}`));
-    }
+    return distinct(() => pickOne(makers, rand)());
   }
-  return rows;
+  if (s.kind === "chord") {
+    return distinct(() => {
+      const n = 2 + Math.floor(rand() * (s.chordMax - 1));
+      const keys = pickSome(KEYS, n, rand);
+      return s.includeScr && rand() < 0.3 ? ["SCR", ...keys] : keys;
+    });
+  }
+  const fixed = CLASSIC_FIXED[s.classic];
+  if (fixed) {
+    let i = 0;
+    return () => toRow(fixed[i++ % fixed.length]);
+  }
+  const steps = classicSteps(s);
+  const last = steps.length - 1;
+  if (s.classicDir !== "mixed") {
+    // 上り / 下り: 端まで行ったら、反対の端に戻って繰り返す
+    let i = 0;
+    return () => {
+      const k = i++ % steps.length;
+      return toRow(steps[s.classicDir === "up" ? k : last - k]);
+    };
+  }
+  // 連続: 隣の段へ進み続け、ときどき向きを変える (端では必ず折り返す)
+  let pos = Math.floor(rand() * steps.length);
+  let dir = rand() < 0.5 ? 1 : -1;
+  let first = true;
+  return () => {
+    if (first) { first = false; return toRow(steps[pos]); }
+    if (rand() < MIXED_TURN) dir = -dir;
+    if (pos + dir < 0 || pos + dir > last) dir = -dir;
+    pos += dir;
+    return toRow(steps[pos]);
+  };
 }
 
-// 1 回に入力する段の数 / 一度に見せる段の数
-export const patternTotal = (s: PatternSettings) => s.kind === "sight" ? s.sightCount : s.streamCount;
+// 段をまとめて作る (画面ショット用の確認などで使う)
+export function generatePattern(s: PatternSettings, side: "1P" | "2P", rand: () => number = Math.random): PatternRow[] {
+  const next = makeRowSource(s, side, rand);
+  const n = s.kind === "sight" ? s.sightCount : s.streamCount || 20;
+  return Array.from({ length: n }, () => next());
+}
+
+// 入力する量: sight は譜面の回数、ほかは段数。0 は無限 (間違えるまで続く)
+export const patternGoal = (s: PatternSettings) => s.kind === "sight" ? s.sightSets : s.streamCount;
 export const patternVisible = (s: PatternSettings) =>
   s.kind === "sight" ? Math.min(PATTERN_MAX_ROWS, s.sightCount) : s.visible;
 
@@ -159,18 +225,21 @@ export const patternVisible = (s: PatternSettings) =>
 export type PatternPhase = "ready" | "countdown" | "running" | "done";
 
 export interface PatternResult {
-  // clear = ミスなしで最後まで / finish = ミスありで最後まで / failed = 途中で終了 (sight のミス)
+  // clear = ミスなしで最後まで / finish = ミスありで最後まで、または無限を間違えて終えた /
+  // failed = 回数を決めた sight を途中で間違えた
   verdict: "clear" | "finish" | "failed";
-  cleared: number;             // 入力できた段の数
-  total: number;
+  cleared: number;             // 入力できた量 (sight は譜面の回数、ほかは段数)
+  total: number;               // 目標の量 (0 = 無限)
   misses: number;
   totalMs: number;             // 譜面を出してから終わるまで
-  firstMs: number | null;      // 譜面を出してから最初の段を入力するまで (認識にかかった時間)
-  avgRowMs: number | null;     // 2 段目以降の、1 段あたりの時間
+  firstMs: number | null;      // 譜面を出してから最初の段を入力するまで (認識にかかった時間)。sight を続けたときは各回の平均
+  avgRowMs: number | null;     // それ以外の段の、1 段あたりの時間
   avgSkewMs: number | null;    // 同時押しの段の、最初と最後の入力のずれの平均
 }
 
 export interface PatternFx { lanes: string[]; at: number }
+
+const avg = (xs: number[]) => xs.length > 0 ? xs.reduce((s, v) => s + v, 0) / xs.length : null;
 
 export class PatternEngine {
   settings: PatternSettings = PATTERN_DEFAULTS;
@@ -178,8 +247,10 @@ export class PatternEngine {
 
   phase: PatternPhase = "ready";
   armed = true;
+  // これから入力する段。sight は今の 1 回分、ほかは先頭から作った順 (表示に要る分だけ先に作る)
   rows: PatternRow[] = [];
   index = 0;                    // 次に入力する段
+  sets = 0;                     // sight: 入力し終えた譜面の回数
   misses = 0;
   result: PatternResult | null = null;
 
@@ -188,12 +259,14 @@ export class PatternEngine {
   pressed = new Set<string>();  // 今の段で入力済みのレーン
   hitFx: PatternFx | null = null;   // 直前に入力できた段
   missFx: PatternFx | null = null;  // 直前に間違えたレーン (段がばらけたときは、押せていたレーン)
-  failLanes: string[] = [];     // FAILED の原因になったレーン (sight)
+  failLanes: string[] = [];     // 間違えて終わったときの、原因のレーン
 
+  private next: () => PatternRow = () => [];
   private rowShownAt = 0;
   private rowFirstPressAt = 0;
   private lastInputAt = -Infinity;
   private scrGraceUntil = -Infinity;
+  private firstTimes: number[] = [];
   private rowTimes: number[] = [];
   private skews: number[] = [];
   // 画面 (カード) に出す値が変わったときに呼ぶ
@@ -210,6 +283,7 @@ export class PatternEngine {
     this.armed = true;
     this.rows = [];
     this.index = 0;
+    this.sets = 0;
     this.misses = 0;
     this.result = null;
     this.pressed.clear();
@@ -219,20 +293,47 @@ export class PatternEngine {
     this.onChange();
   }
 
-  get total() { return patternTotal(this.settings); }
+  // 途中でやめる (入力待ちに戻す。結果は出さない)
+  cancel() {
+    if (this.phase === "countdown" || this.phase === "running") this.reset();
+  }
+
+  private get sight() { return this.settings.kind === "sight"; }
+  // 目標の量 (sight は譜面の回数、ほかは段数)。0 は無限
+  get goal() { return patternGoal(this.settings); }
+  get infinite() { return this.goal === 0; }
+  // 入力できた量 (goal と同じ単位)
+  get count() { return this.sight ? this.sets : this.index; }
   get visible() { return patternVisible(this.settings); }
-  // sight は 1 回でも間違えたら終わり。ほかは数えるだけで、正しく入力するまで同じ段に留まる
-  private get strict() { return this.settings.kind === "sight"; }
+  // sight と無限は 1 回でも間違えたら終わり。ほかは数えるだけで、正しく入力するまで同じ段に留まる
+  private get strict() { return this.sight || this.infinite; }
+
+  // sight: 次の 1 回分を作る
+  private newSet() {
+    this.rows = Array.from({ length: this.settings.sightCount }, () => this.next());
+    this.index = 0;
+  }
+
+  // sight 以外: 表示に要る段まで作っておく (段数を決めているときは、その数まで)
+  private fill() {
+    const want = this.index + this.visible;
+    const upTo = this.infinite ? want : Math.min(want, this.goal);
+    while (this.rows.length < upTo) this.rows.push(this.next());
+  }
 
   private start(t: number) {
-    this.rows = generatePattern(this.settings, this.side);
+    this.next = makeRowSource(this.settings, this.side);
+    this.rows = [];
     this.index = 0;
+    this.sets = 0;
+    if (this.sight) this.newSet(); else this.fill();
     this.misses = 0;
     this.result = null;
     this.pressed.clear();
     this.hitFx = null;
     this.missFx = null;
     this.failLanes = [];
+    this.firstTimes = [];
     this.rowTimes = [];
     this.skews = [];
     this.phase = "countdown";
@@ -241,17 +342,17 @@ export class PatternEngine {
     this.onChange();
   }
 
-  private finish(t: number, failed: boolean) {
-    const rest = this.rowTimes.slice(1);
+  private finish(t: number, byMiss: boolean) {
     this.result = {
-      verdict: failed ? "failed" : this.misses === 0 ? "clear" : "finish",
-      cleared: this.index,
-      total: this.rows.length,
+      // 無限は間違えて終わるのが普通の終わり方なので、FAILED にはしない
+      verdict: byMiss ? (this.infinite ? "finish" : "failed") : this.misses === 0 ? "clear" : "finish",
+      cleared: this.count,
+      total: this.goal,
       misses: this.misses,
       totalMs: t - this.revealAt,
-      firstMs: this.rowTimes.length > 0 ? this.rowTimes[0] : null,
-      avgRowMs: rest.length > 0 ? rest.reduce((s, v) => s + v, 0) / rest.length : null,
-      avgSkewMs: this.skews.length > 0 ? this.skews.reduce((s, v) => s + v, 0) / this.skews.length : null,
+      firstMs: avg(this.firstTimes),
+      avgRowMs: avg(this.rowTimes),
+      avgSkewMs: avg(this.skews),
     };
     this.phase = "done";
     this.armed = false;
@@ -292,16 +393,28 @@ export class PatternEngine {
     this.pressed.add(lane);
     if (this.pressed.size < row.length) return;
 
-    // この段を入力し終えた
-    this.rowTimes.push(t - this.rowShownAt);
+    // この段を入力し終えた。譜面を出してから最初の段 (sight は各回の最初の段) は、認識の時間として分けて記録する
+    const isFirst = this.index === 0;
+    (isFirst ? this.firstTimes : this.rowTimes).push(t - this.rowShownAt);
     if (row.length > 1) this.skews.push(t - this.rowFirstPressAt);
     this.hitFx = { lanes: row, at: t };
     this.pressed.clear();
     this.index += 1;
     this.rowShownAt = t;
-    this.scrGraceUntil = row.includes("SCR") && !(this.rows[this.index]?.includes("SCR")) ? t + SCR_GRACE_MS : -Infinity;
-    if (this.index >= this.rows.length) this.finish(t, false);
-    else this.onChange();
+
+    if (this.sight) {
+      if (this.index >= this.rows.length) {
+        // 1 回分を入力し終えた。決めた回数に届いたら終わり、届いていなければすぐ次の譜面を出す
+        this.sets += 1;
+        if (!this.infinite && this.sets >= this.goal) { this.finish(t, false); return; }
+        this.newSet();
+      }
+    } else {
+      if (!this.infinite && this.index >= this.goal) { this.finish(t, false); return; }
+      this.fill();
+    }
+    this.scrGraceUntil = row.includes("SCR") && !this.rows[this.index].includes("SCR") ? t + SCR_GRACE_MS : -Infinity;
+    this.onChange();
   }
 
   // 毎フレーム呼ぶ。時間で進む状態 (譜面を出す、同時押しの時間切れ、再挑戦の受け付け) を進める
