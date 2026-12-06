@@ -6,7 +6,7 @@
 //
 // 入力履歴をさかのぼっている間と、結果が出ている間は、その時刻に出ていたお手本を動きなしで出す。
 // 間違えて終わったあとの時刻では、間違えた段を一番下に出して「正解と実際」を示す:
-//   押せたレーン = ノーツ + 緑の枠 / 足りなかったレーン = ノーツ + 赤い枠 / その段に無いのに押したレーン = 赤いノーツ
+//   押せたレーン = ノーツ + 緑の枠 / 足りなかったレーン = ノーツ + 赤い枠 / その段に無いのに押したレーン = 赤い破線の枠
 
 import type { LaneDef } from "../types";
 import {
@@ -92,13 +92,15 @@ export function drawPatternGuide(
           ctx.strokeRect(r.x - 1, r.y - 1, r.w + 2, r.h + 2);
         }
       }
-      // その段に無いのに押したレーン: 赤いノーツ
+      // その段に無いのに押したレーン: 赤い破線の枠だけ (お手本にあったノーツと見分けるため、塗りつぶさない)
       if (marked) {
-        ctx.fillStyle = MISS_COLOR;
+        ctx.strokeStyle = MISS_COLOR; ctx.lineWidth = 2;
+        ctx.setLineDash([4, 3]);
         for (const id of fail.extra) {
           const r = noteRect(id, yBottom);
-          if (r) ctx.fillRect(r.x, r.y, r.w, r.h);
+          if (r) ctx.strokeRect(r.x - 1, r.y - 1, r.w + 2, r.h + 2);
         }
+        ctx.setLineDash([]);
       }
     }
     const verdict = eng.phase === "done" ? eng.result?.verdict : null;
