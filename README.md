@@ -1,3 +1,5 @@
+<img src="src-tauri/icons/128x128@2x.png" width="96" alt="Daken Trainer のアイコン">
+
 # Daken Trainer
 
 beatmania IIDXのスクラッチや鍵盤の練習をするための非公式ツールです。

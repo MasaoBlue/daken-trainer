@@ -1,17 +1,35 @@
 // ---- 入力イベント型 --------------------------------------------------------
 
+// dev: コントローラーの機器の ID (同じ機種 2 台でも別の値)。キーボードは空文字
 export type InputEvent =
-  | { kind: "ButtonDown"; source: string; id: string; t: number }
-  | { kind: "ButtonUp";   source: string; id: string; t: number }
-  | { kind: "AxisMove";   source: string; id: string; direction: number; value: number; t: number };
+  | { kind: "ButtonDown"; source: string; dev?: string; id: string; t: number }
+  | { kind: "ButtonUp";   source: string; dev?: string; id: string; t: number }
+  | { kind: "AxisMove";   source: string; dev?: string; id: string; direction: number; value: number; t: number };
 
 export interface Binding {
   source: string;
   id: string;
   direction?: number;
+  // コントローラーの枠の番号 (AppConfig.input.controllers の添字)。
+  // キーボードの割り当てと、枠ができる前に保存された割り当てには無い (無ければ、どの機器の入力でも効く)
+  slot?: number;
 }
 
+// つながっているコントローラー 1 台 (Rust 側の list_controllers の結果)
+export interface ControllerInfo {
+  key: string;  // 機器の ID
+  vid: number;
+  pid: number;
+  name: string; // 製品名 (取れなければ空)
+}
+
+// コントローラーの枠。割り当ては「どの枠の、どのボタンか」を持ち、枠が「実際のどの機器か」を持つ。
+// 機器を差し替えたら、枠の機器を選び直すだけで割り当てはそのまま使える
+export type ControllerSlot = ControllerInfo;
+
 export type KeyConfig = Record<string, Binding | null>;
+// 割り当ては 1P 用と 2P 用を別々に持つ。画面の 1P / 2P の切り替えで、使う方が替わる
+export type KeyConfigs = Record<"1P" | "2P", KeyConfig>;
 
 export interface Span {
   start: number;
@@ -152,7 +170,10 @@ export type AppMode = "free" | "challenge" | "drill" | "constant" | "sustain";
 export interface AppConfig {
   version: number;
   input: {
-    keyConfig: KeyConfig;
+    // 古い設定ファイルでは 1P / 2P に分かれておらず、レーン → 割り当て の形 (読み込み時に 1P 用として扱う)
+    keyConfig: KeyConfigs;
+    // コントローラーの枠。使っていない枠は null。古い設定ファイルには無い
+    controllers?: (ControllerSlot | null)[];
   };
   display: {
     side: "1P" | "2P";

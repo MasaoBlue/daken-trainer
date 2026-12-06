@@ -20,10 +20,11 @@ import appIconUrl from "../src-tauri/app-icon.svg";
 import "./App.css";
 
 import type {
-  InputEvent, Binding, KeyConfig, Channel, Span, LaneDef,
+  InputEvent, Binding, KeyConfig, KeyConfigs, Channel, Span, LaneDef,
   GridMode, ScrInfo, IntervalEntry, ChallengeState,
   AppConfig, AppMode, AppRecords, ChallengeRecord, DrillResult, RapidPressResult, ConstantResult,
   ConstantNoteDiv, ConstantSettings, SustainSettings,
+  ControllerInfo, ControllerSlot,
 } from "./types";
 import {
   CANVAS_H, HEADER_H, AXIS_TIMEOUT, SCR_INPUT_DEDUP_MS, SCR_RESET_MS,
@@ -51,13 +52,75 @@ import { REPO_URL, checkUpdate, type UpdateInfo } from "./lib/update";
 
 // ---- キーコンフィグ ユーティリティ -----------------------------------------
 
+// 設定ファイルのキー設定を、1P 用 / 2P 用の形にそろえる。
+// 1P / 2P に分かれる前の形 (レーン → 割り当て) は、1P 用として扱う
+function normalizeKeyConfigs(raw: unknown): KeyConfigs {
+  const obj = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  if ("1P" in obj || "2P" in obj) {
+    return { "1P": (obj["1P"] ?? {}) as KeyConfig, "2P": (obj["2P"] ?? {}) as KeyConfig };
+  }
+  return { "1P": obj as KeyConfig, "2P": {} };
+}
+
+// 使われていない枠を空 (null) にし、末尾の空を切り詰める。枠は 1P 用と 2P 用の割り当てで共有する
+function pruneSlots(cfgs: KeyConfigs, slots: (ControllerSlot | null)[]): (ControllerSlot | null)[] {
+  const used = new Set<number>();
+  for (const cfg of Object.values(cfgs)) {
+    for (const b of Object.values(cfg)) if (b && b.slot !== undefined) used.add(b.slot);
+  }
+  const next = slots.map((s, i) => (used.has(i) ? s : null));
+  while (next.length > 0 && next[next.length - 1] === null) next.pop();
+  return next;
+}
+
+// 枠を、今つながっている機器に結び付ける。返す map は「機器の ID → 枠の番号」。
+// - 枠の機器の ID がつながっていれば、それを使う
+// - 見つからない枠は、同じ機種 (VID / PID) でどの枠にも入っていない機器が 1 台だけあり、
+//   見つからない同じ機種の枠もその 1 つだけなら、その機器に付け替える
+//   (シリアル番号の無い機器は、差すポートを変えると ID が変わるため)
+function linkControllers(
+  slots: (ControllerSlot | null)[],
+  connected: ControllerInfo[],
+): { slots: (ControllerSlot | null)[]; map: Map<string, number>; changed: boolean } {
+  const next = slots.slice();
+  const map = new Map<string, number>();
+  let changed = false;
+  const find = (key: string) => connected.find((c) => c.key === key);
+  next.forEach((s, i) => {
+    if (!s) return;
+    const c = find(s.key);
+    if (!c) return;
+    map.set(s.key, i);
+    // 割り当てたときに名前などが分からなかった枠は、ここで埋める
+    if ((s.vid === 0 && s.pid === 0 && (c.vid !== 0 || c.pid !== 0)) || (!s.name && c.name)) {
+      next[i] = { ...c };
+      changed = true;
+    }
+  });
+  next.forEach((s, i) => {
+    if (!s || find(s.key) || (s.vid === 0 && s.pid === 0)) return;
+    const same = (x: { vid: number; pid: number }) => x.vid === s.vid && x.pid === s.pid;
+    const candidates = connected.filter((c) => same(c) && !map.has(c.key));
+    const missing = next.filter((x) => x && same(x) && !find(x.key)).length;
+    if (candidates.length === 1 && missing === 1) {
+      next[i] = { ...candidates[0], name: candidates[0].name || s.name };
+      map.set(candidates[0].key, i);
+      changed = true;
+    }
+  });
+  return { slots: next, map, changed };
+}
+
 function resolveChannel(
   cfg: KeyConfig,
   ev: InputEvent,
+  slotOfDev: Map<string, number>,
 ): { laneId: string; kind: "button" | "axis"; direction?: number } | null {
   for (const [laneId, binding] of Object.entries(cfg)) {
     if (!binding) continue;
     if (binding.source !== ev.source || binding.id !== ev.id) continue;
+    // 枠が決まっている割り当ては、その枠の機器からの入力だけを受け付ける
+    if (binding.slot !== undefined && slotOfDev.get(ev.dev ?? "") !== binding.slot) continue;
     if (ev.kind === "AxisMove" && binding.direction !== undefined && binding.direction !== ev.direction) continue;
     if (laneId === "SCR_POS") return { laneId: "SCR", kind: "axis", direction:  1 };
     if (laneId === "SCR_NEG") return { laneId: "SCR", kind: "axis", direction: -1 };
@@ -84,14 +147,19 @@ function dimNoteColor(color: string, hasBinding: boolean): string {
 // キー設定のボタンの見た目。状態は枠と面 (無彩色) だけで表し、色はノーツの色の表示に取っておく
 // - 入力待ち: 白い太枠 / 設定済: 実線の枠 + 面 / 未設定: 破線の枠、面なし
 // - どれかが入力待ちの間は、ほかのボタンを暗くする
-function bindSlotClass(isAssigning: boolean, hasBinding: boolean, otherAssigning: boolean): string {
+// - 入力中 (割り当てたボタンを押している / 皿を回している): 面を明るくする。割り当てが合っているかの確認用
+function bindSlotClass(isAssigning: boolean, hasBinding: boolean, otherAssigning: boolean, active = false): string {
   return cn(
     "flex flex-col items-center justify-center cursor-pointer select-none text-sm text-center border",
     // 太枠は外側の影で足す。枠線の幅を変えると中身が 1px ずれて動いて見え、
     // 内側に足すと枠線にぴったり付けたノーツ色の帯と重なる
     isAssigning ? "border-white shadow-[0_0_0_1px_#fff] bg-[#3b3b41] text-white"
-      : hasBinding ? "border-[#6a6a70] bg-[#2b2b2f] text-foreground"
-      : "border-dashed border-[#56565c] bg-transparent text-[#7c7c84]",
+      : active ? "border-white bg-zinc-300 text-black [&>span:first-child]:!text-zinc-900"
+      // カーソルを乗せたら、ふつうのボタンと同じように面と枠を少し明るくする (押せることが分かるように)
+      // なめらかに変えるのは、カーソルを乗せたときだけ (hover:transition-colors)。
+      // 常に付けると、入力中の表示 (押した瞬間に切り替えたい) までなめらかになってしまう
+      : hasBinding ? "border-[#6a6a70] bg-[#2b2b2f] text-foreground hover:bg-[#3f3f46] hover:border-[#9a9aa2] hover:transition-colors"
+      : "border-dashed border-[#56565c] bg-transparent text-[#7c7c84] hover:bg-[#2b2b2f] hover:border-[#8a8a92] hover:text-[#a1a1aa] hover:transition-colors",
     otherAssigning && "opacity-65",
   );
 }
@@ -1238,8 +1306,10 @@ export default function App() {
   } | null>(null);
 
   // キーコンフィグ (config 読み込みまでは空、async useEffect で上書き)
+  // keyConfig / keyConfigRef は、今の側 (1P / 2P) の割り当て。両方ぶんは keyConfigsRef が持つ
   const [keyConfig, setKeyConfig] = useState<KeyConfig>({});
   const keyConfigRef    = useRef<KeyConfig>({});
+  const keyConfigsRef   = useRef<KeyConfigs>({ "1P": {}, "2P": {} });
   const [showConfig, setShowConfig] = useState(false);
   // 「全クリア」を押して、確認を出している間 true
   const [confirmClear, setConfirmClear] = useState(false);
@@ -1258,9 +1328,31 @@ export default function App() {
   }, []);
   const [assigningTarget, setAssigningTarget] = useState<string | null>(null);
   const assigningRef    = useRef<string | null>(null);
+  // キー設定を開いている間の、入力中のレーン (SCR_NEG / SCR_POS / KEY1〜7)。入力中のボタンを光らせるのに使う
+  const [activeLanes, setActiveLanes] = useState<Set<string>>(new Set());
+  // キー設定 / 入力チェックを開いている間は、入力を練習側に流さず、ここにだけ覚える
+  // (held = 押しているボタンのレーン、axis = 最後に動いた軸のレーンと時刻)
+  const dialogHeldRef = useRef<Set<string>>(new Set());
+  const dialogAxisRef = useRef<{ lane: string; at: number } | null>(null);
+  // 一括設定を押して、コントローラーの入力を待っている間 true
+  const [bulkWaiting, setBulkWaiting] = useState(false);
+  const bulkRef = useRef(false);
+  // コントローラーの枠 (設定に保存) と、今つながっているコントローラーの一覧。
+  // 画面には出さない。割り当てたときに自動で作り、機器を差し替えたら自動で結び付け直す
+  const controllersRef = useRef<(ControllerSlot | null)[]>([]);
+  const connectedRef = useRef<ControllerInfo[]>([]);
+  // 機器の ID → 枠の番号 (linkControllers の結果)。入力をどの枠のものとして扱うかに使う
+  const slotOfDevRef = useRef<Map<string, number>>(new Map());
+  // 最後に一覧を取り直した時刻 (知らない機器から入力が来たときの取り直しを、続けて行わないため)
+  const lastListAtRef = useRef(0);
 
   // 入力チェック (届いている入力をそのまま表示する画面)。About から開く
   const [showInputMonitor, setShowInputMonitor] = useState(false);
+  // 入力のハンドラーから見るための写し (開いている間は、入力を練習側に流さない)
+  const showConfigRef = useRef(false);
+  showConfigRef.current = showConfig;
+  const showInputMonitorRef = useRef(false);
+  showInputMonitorRef.current = showInputMonitor;
 
   // チャートスケール (linear = ms / log = 音符)
   const [chartScale, setChartScale] = useState<ChartScale>("linear");
@@ -1519,9 +1611,12 @@ export default function App() {
         const config = await readConfig();
         setAppConfig(config);
         // 設定値をstateとrefに反映 (config が source of truth)
-        const cfgKey = config.input.keyConfig ?? {};
+        keyConfigsRef.current = normalizeKeyConfigs(config.input.keyConfig);
+        const cfgKey = keyConfigsRef.current[config.display.side === "2P" ? "2P" : "1P"];
         keyConfigRef.current = cfgKey;
         setKeyConfig(cfgKey);
+        controllersRef.current = config.input.controllers ?? [];
+        refreshControllers();
         bpmRef.current = config.tempo.bpm;
         setBpm(config.tempo.bpm);
         setBpmText(String(config.tempo.bpm));
@@ -1622,6 +1717,40 @@ export default function App() {
       return updated;
     });
   }, []);
+
+  // キー設定と枠を反映する (画面、入力の振り分け、設定ファイル)。cfg は今の側 (1P / 2P) の割り当て。
+  // 使われなくなった枠を空にし、枠を今つながっている機器に結び付け直す。
+  // save = false のときは、枠の中身が変わった場合 (自動の付け替えなど) だけ保存する
+  const applyInput = useCallback((cfg: KeyConfig, slots: (ControllerSlot | null)[], save: boolean) => {
+    const cfgs: KeyConfigs = { ...keyConfigsRef.current, [sideRef.current]: cfg };
+    keyConfigsRef.current = cfgs;
+    const pruned = pruneSlots(cfgs, slots);
+    const linked = linkControllers(pruned, connectedRef.current);
+    const slotsChanged = linked.changed || JSON.stringify(pruned) !== JSON.stringify(slots);
+    keyConfigRef.current = cfg;
+    setKeyConfig(cfg);
+    controllersRef.current = linked.slots;
+    slotOfDevRef.current = linked.map;
+    if (save || slotsChanged) updateConfig("input", { keyConfig: cfgs, controllers: linked.slots });
+  }, [updateConfig]);
+
+  // つながっているコントローラーの一覧を取り直して、枠を結び付け直す
+  const refreshControllers = useCallback(async () => {
+    lastListAtRef.current = performance.now();
+    try {
+      const list = (await invoke<ControllerInfo[] | null>("list_controllers")) ?? [];
+      connectedRef.current = list;
+      applyInput(keyConfigRef.current, controllersRef.current, false);
+    } catch (e) {
+      console.error(e);
+    }
+  }, [applyInput]);
+
+  // コントローラーが差された / 外されたら、一覧を取り直す
+  useEffect(() => {
+    const unlisten = listen("input-devices-changed", () => { refreshControllers(); });
+    return () => { unlisten.then((f) => f()); };
+  }, [refreshControllers]);
 
   // 記録を保存するヘルパー (一旦無効化: ファイル書き出しもメモリ更新もしない)。
   // 各 *Complete ハンドラ / flushDailyCounts は引き続きこれを呼ぶが内部で no-op。
@@ -1845,25 +1974,100 @@ export default function App() {
       }
       const nowJs = ev.t + clockOffsetRef.current;
 
+      // 一覧に無い機器から入力が来たら、一覧を取り直す (抜き差しの通知を取りこぼしたときの保険)
+      const dev = ev.source === "hid" ? ev.dev : undefined;
+      if (dev && !connectedRef.current.some((c) => c.key === dev) && performance.now() - lastListAtRef.current > 1000) {
+        refreshControllers();
+      }
+
+      // 機器の枠の番号を返す。まだ枠に無い機器なら、空いている枠に入れる (slots は入れたあとの枠)。
+      // replaced: 今の側の割り当てのうち、これから置き換えるレーン (そのレーンだけが使っている枠は空きとみなす)
+      const slotFor = (devKey: string, replaced: (lane: string) => boolean) => {
+        let slots = controllersRef.current;
+        let slot = slotOfDevRef.current.get(devKey);
+        if (slot === undefined) {
+          const used = new Set<number>();
+          for (const [s, cfg] of Object.entries(keyConfigsRef.current)) {
+            for (const [lane, b] of Object.entries(cfg)) {
+              if (s === sideRef.current && replaced(lane)) continue;
+              if (b && b.slot !== undefined) used.add(b.slot);
+            }
+          }
+          slots = slots.slice();
+          slot = 0;
+          while (used.has(slot)) slot += 1;
+          slots[slot] = connectedRef.current.find((c) => c.key === devKey) ?? { key: devKey, vid: 0, pid: 0, name: "" };
+          for (let i = 0; i < slots.length; i++) if (slots[i] === undefined) slots[i] = null;
+        }
+        return { slot, slots };
+      };
+
+      // 一括設定の入力待ち: 最初に入力が来たコントローラーの、ボタン 1〜7 と X 軸をまとめて割り当てる。
+      // 皿の向きは beatmania IIDX controller premium model に合わせてある (↷ が X−、↶ が X+)。
+      // 並びや向きが違う機器は、このあと個別に設定し直してもらう
+      if (bulkRef.current) {
+        if (!document.hasFocus()) return;
+        if (!dev || ev.kind === "ButtonUp") return;
+        const { slot, slots } = slotFor(dev, () => true);
+        const cfg: KeyConfig = {
+          SCR_NEG: { source: "hid", id: "X", direction: 1, slot },
+          SCR_POS: { source: "hid", id: "X", direction: -1, slot },
+        };
+        for (let i = 1; i <= 7; i++) cfg[`KEY${i}`] = { source: "hid", id: `Button${i}`, slot };
+        bulkRef.current = false;
+        setBulkWaiting(false);
+        applyInput(cfg, slots, true);
+        return;
+      }
+
       if (assigningRef.current !== null) {
         // 入力はウィンドウにフォーカスが無くても届くので、割り当てはフォーカスがある間だけ受け付ける
         // (ほかのアプリを操作している間の入力で割り当てが変わらないように)
         if (!document.hasFocus()) return;
         if (ev.kind === "ButtonUp") return;
         const target = assigningRef.current;
-        const binding: Binding = ev.kind === "AxisMove"
-          ? { source: ev.source, id: ev.id, direction: ev.direction }
-          : { source: ev.source, id: ev.id };
-        const newCfg = { ...keyConfigRef.current, [target]: binding };
-        keyConfigRef.current = newCfg;
-        setKeyConfig(newCfg);
-        updateConfig("input", { keyConfig: newCfg });
-        // 同じボタンの再割り当てができるよう assigningTarget はリセットしない
+        // コントローラーの入力は、その機器の枠に結び付ける
+        let slots = controllersRef.current;
+        let slot: number | undefined;
+        if (dev) ({ slot, slots } = slotFor(dev, (lane) => lane === target));
+        const binding: Binding = {
+          source: ev.source,
+          id: ev.id,
+          ...(ev.kind === "AxisMove" ? { direction: ev.direction } : {}),
+          ...(slot !== undefined ? { slot } : {}),
+        };
+        // 同じ入力を使っていたほかのレーンからは外す (1 つの入力は 1 つのレーンだけ。
+        // 重なっていると、先に見つかった片方のレーンしか反応しない)。
+        // 軸は向きが違えば別の入力。枠の無い割り当ては、どの機器の入力でも効くので同じとみなす
+        const sameInput = (b: Binding) =>
+          b.source === binding.source && b.id === binding.id && b.direction === binding.direction
+          && (b.slot === undefined || binding.slot === undefined || b.slot === binding.slot);
+        const newCfg: KeyConfig = { ...keyConfigRef.current };
+        for (const [lane, b] of Object.entries(newCfg)) {
+          if (lane !== target && b && sameInput(b)) newCfg[lane] = null;
+        }
+        newCfg[target] = binding;
+        applyInput(newCfg, slots, true);
+        // 1 つ割り当てたら入力待ちを終える (続けて別の入力をして、割り当てが変わってしまわないように)
+        assigningRef.current = null;
+        setAssigningTarget(null);
         return;
       }
 
-      const resolved = resolveChannel(keyConfigRef.current, ev);
+      const resolved = resolveChannel(keyConfigRef.current, ev, slotOfDevRef.current);
       if (resolved === null) return;
+
+      // キー設定 / 入力チェックを開いている間の入力は、練習の入力として扱わない
+      // (レーンに出さない、回数に数えない、音を鳴らさない、モードを進めない)。
+      // キー設定の「入力中のボタンを光らせる」ために、どのレーンが入力中かだけを覚える。
+      // 離した (ButtonUp) だけは通す: 開く前から押していたボタンの表示を、開いている間に閉じるため
+      if (showConfigRef.current || showInputMonitorRef.current) {
+        const lane = resolved.laneId === "SCR" ? (resolved.direction === 1 ? "SCR_POS" : "SCR_NEG") : resolved.laneId;
+        if (ev.kind === "ButtonDown") dialogHeldRef.current.add(lane);
+        else if (ev.kind === "ButtonUp") dialogHeldRef.current.delete(lane);
+        else dialogAxisRef.current = { lane, at: performance.now() };
+        if (ev.kind !== "ButtonUp") return;
+      }
 
       // 過去を表示している (停止 / 再生) 間に入力が来たら、ライブ表示に戻す。
       // グラフの点に乗せてレーンを一時的に動かしている間も同じ (戻す先の状態も捨てる)
@@ -2648,20 +2852,48 @@ export default function App() {
   );
 
   // キーコンフィグ操作
-  const startAssigning = (target: string) => { assigningRef.current = target; setAssigningTarget(target); };
-  const clearBinding = (target: string) => {
-    const newCfg = { ...keyConfigRef.current, [target]: null };
-    keyConfigRef.current = newCfg; setKeyConfig(newCfg);
-    updateConfig("input", { keyConfig: newCfg });
-  };
-  const clearAll = () => {
-    const newCfg: KeyConfig = {};
-    keyConfigRef.current = newCfg; setKeyConfig(newCfg);
-    updateConfig("input", { keyConfig: newCfg });
+  // キー設定を開いている間、入力中のレーンを毎フレーム調べる (変わったときだけ描き直す)
+  useEffect(() => {
+    if (!showConfig) return;
+    let raf = 0;
+    let prevKey = "";
+    dialogHeldRef.current = new Set();
+    dialogAxisRef.current = null;
+    const loop = () => {
+      const lanes = [...dialogHeldRef.current];
+      // 軸は「離した」が無いので、最後の動きから AXIS_TIMEOUT の間だけ入力中とみなす
+      const axis = dialogAxisRef.current;
+      if (axis && performance.now() - axis.at < AXIS_TIMEOUT && !lanes.includes(axis.lane)) lanes.push(axis.lane);
+      const key = lanes.sort().join(",");
+      if (key !== prevKey) {
+        prevKey = key;
+        setActiveLanes(new Set(lanes));
+      }
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => { cancelAnimationFrame(raf); setActiveLanes(new Set()); };
+  }, [showConfig]);
+
+  const stopBulk = () => { bulkRef.current = false; setBulkWaiting(false); };
+  const startAssigning = (target: string) => { stopBulk(); assigningRef.current = target; setAssigningTarget(target); };
+  // 一括設定: 次に入力が来たコントローラーの、ボタン 1〜7 と X 軸をまとめて割り当てる
+  const startBulk = () => {
     assigningRef.current = null; setAssigningTarget(null);
     setConfirmClear(false);
+    bulkRef.current = true; setBulkWaiting(true);
+    refreshControllers();
   };
-  const closeConfig = () => { assigningRef.current = null; setAssigningTarget(null); setConfirmClear(false); setShowConfig(false); };
+  const clearBinding = (target: string) => {
+    applyInput({ ...keyConfigRef.current, [target]: null }, controllersRef.current, true);
+  };
+  const clearAll = () => {
+    applyInput({}, controllersRef.current, true);
+    assigningRef.current = null; setAssigningTarget(null);
+    stopBulk();
+    setConfirmClear(false);
+  };
+  const closeConfig = () => { assigningRef.current = null; setAssigningTarget(null); stopBulk(); setConfirmClear(false); setShowConfig(false); };
 
   // KEY_DEFS imported from constants.ts
 
@@ -2999,6 +3231,9 @@ export default function App() {
               onValueChange={(v) => {
                 const s = v as "1P" | "2P";
                 setSide(s); sideRef.current = s;
+                // 割り当ても、選んだ側のものに切り替える
+                keyConfigRef.current = keyConfigsRef.current[s];
+                setKeyConfig(keyConfigRef.current);
                 updateConfig("display", { side: s });
               }}
               className="flex gap-3"
@@ -3555,14 +3790,40 @@ export default function App() {
       </Dialog>
 
       <Dialog open={showConfig} onOpenChange={(open) => { if (!open) closeConfig(); }}>
-        <DialogContent className="bg-zinc-900 border-border min-w-[480px] font-mono opacity-100">
+        {/* ボタン以外の何もないところをクリックしたら、入力待ち (個別 / 一括) をやめる */}
+        <DialogContent
+          className="bg-zinc-900 border-border w-[600px] max-w-[600px] p-8 font-mono opacity-100"
+          onClick={(e) => {
+            if ((e.target as HTMLElement).closest("[data-bind-tile],button")) return;
+            assigningRef.current = null; setAssigningTarget(null);
+            stopBulk();
+          }}
+        >
           <DialogHeader>
+            {/* 割り当ては 1P 用と 2P 用が別。今の側 (設定の 1P / 2P) のものだけを出す */}
             <DialogTitle className="text-lg text-muted-foreground">
-              {t("keyConfig")}
+              {t("keyConfig")} ({side})
             </DialogTitle>
           </DialogHeader>
 
-          <div className={`flex items-center gap-3 mt-2 justify-center ${side === "2P" ? "flex-row-reverse" : ""}`}>
+          {/* 一括設定: 押してからコントローラーを操作すると、ボタン 1〜7 と X 軸をまとめて割り当てる。
+              設定の入口なので見出しのすぐ下に置く (消す操作の全クリアとは離す) */}
+          <div className="flex items-center gap-3">
+            <Button
+              variant={bulkWaiting ? "default" : "secondary"}
+              size="sm"
+              // 面は鍵盤のボタンと同じ色。背景 (zinc-900) に沈まないよう、明るい枠を付ける
+              // (カーソルを乗せると面が明るくなる。入力待ちの間は青い「キャンセル」になる)
+              // 幅は固定 (「一括設定」と「キャンセル」で幅が変わると、横の説明文が動く)。枠の太さもそろえる
+              className={cn("shrink-0 w-[104px] border", bulkWaiting ? "border-transparent" : "bg-[#2b2b2f] hover:bg-zinc-600 border-zinc-400 text-white")}
+              onClick={() => (bulkWaiting ? stopBulk() : startBulk())}
+            >
+              {t(bulkWaiting ? "cancel" : "bulkBind")}
+            </Button>
+            <span className="text-xs text-muted-foreground">{t("bulkHint")}</span>
+          </div>
+
+          <div className={`flex items-center gap-6 mt-2 justify-center ${side === "2P" ? "flex-row-reverse" : ""}`}>
             {/* スクラッチ円 */}
             {/* 外周の輪がノーツの色 (左半分 = ↶、右半分 = ↷。押し引きの色は 1P / 2P で入れ替わる)。
                 未設定の側は薄くする */}
@@ -3582,12 +3843,12 @@ export default function App() {
                       onClick={() => startAssigning(target)}
                       onContextMenu={(e) => { e.preventDefault(); clearBinding(target); }}
                       className={cn(
-                        bindSlotClass(isAssigning, hasBinding, assigningTarget !== null && !isAssigning),
+                        bindSlotClass(isAssigning || bulkWaiting, hasBinding, assigningTarget !== null && !isAssigning, activeLanes.has(target)),
                         "flex-1 min-w-0 gap-0.5",
                         // 中央側にも余白を取り、割り当て名の札が仕切りの枠線に触れないようにする
                         idx === 0 ? "rounded-l-full pl-2 pr-1" : "rounded-r-full pr-2 pl-1",
                       )}
-                      title={t("bindHint")}
+                      data-bind-tile title={t("bindHint")}
                     >
                       {/* ボタン名 (矢印 + 押し / 引き) はグレーの見出し、割り当て名は暗い札に白字で分ける */}
                       <span className="flex items-center gap-1 text-[#9a9aa2]">
@@ -3620,10 +3881,10 @@ export default function App() {
                       onClick={() => startAssigning(id)}
                       onContextMenu={(e) => { e.preventDefault(); clearBinding(id); }}
                       className={cn(
-                        bindSlotClass(isAssigning, hasBinding, assigningTarget !== null && !isAssigning),
+                        bindSlotClass(isAssigning || bulkWaiting, hasBinding, assigningTarget !== null && !isAssigning, activeLanes.has(id)),
                         "relative w-14 h-[84px] rounded gap-0.5 pb-[7px]",
                       )}
-                      title={t("bindHint")}
+                      data-bind-tile title={t("bindHint")}
                     >
                       <span className="font-bold text-base text-[#9a9aa2]">{label}</span>
                       <span className={cn(
@@ -3651,10 +3912,10 @@ export default function App() {
                       onClick={() => startAssigning(id)}
                       onContextMenu={(e) => { e.preventDefault(); clearBinding(id); }}
                       className={cn(
-                        bindSlotClass(isAssigning, hasBinding, assigningTarget !== null && !isAssigning),
+                        bindSlotClass(isAssigning || bulkWaiting, hasBinding, assigningTarget !== null && !isAssigning, activeLanes.has(id)),
                         "relative w-14 h-[84px] rounded gap-0.5 pb-[7px]",
                       )}
-                      title={t("bindHint")}
+                      data-bind-tile title={t("bindHint")}
                     >
                       <span className="font-bold text-base text-[#9a9aa2]">{label}</span>
                       <span className={cn(
@@ -3675,8 +3936,15 @@ export default function App() {
             </div>
           </div>
 
-          <p className="text-sm text-muted-foreground mt-1 text-center">
-            {t(assigningTarget ? "bindPrompt" : "bindHelp")}
+          {/* 入力待ち (個別 / 一括) の間の案内は、今すること なので白の太字で目立たせる。
+              ふだんの操作説明も、最初から使える操作なので明るい文字にする (太字にはしない) */}
+          <p className={cn("text-sm mt-1 text-center", bulkWaiting || assigningTarget ? "text-white font-bold" : "text-zinc-200")}>
+            {t(bulkWaiting ? "bulkPrompt" : assigningTarget ? "bindPrompt" : "bindHelp")}
+          </p>
+          {/* 一括設定の注意書き (機器によって、ボタンの並びやスクラッチの向きが違うことがある)。
+              一括設定の入力待ちの間だけ見せる。高さが変わらないよう、行は常に確保する */}
+          <p className={cn("text-xs text-zinc-300 text-center -mt-2", !bulkWaiting && "invisible")}>
+            {t("bulkNote")}
           </p>
 
           <div className="flex justify-between mt-1">
@@ -3688,7 +3956,8 @@ export default function App() {
                 <Button variant="outline" size="sm" onClick={() => setConfirmClear(false)}>{t("cancel")}</Button>
               </div>
             ) : (
-              <Button variant="secondary" size="sm" onClick={() => setConfirmClear(true)}>{t("clearAll")}</Button>
+              // めったに使わない、消す操作なので、文字だけの目立たないボタンにする (一括設定と同じ強さにしない)
+              <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={() => { stopBulk(); setConfirmClear(true); }}>{t("clearAll")}</Button>
             )}
             <Button variant="outline" size="sm" onClick={closeConfig}>{t("close")}</Button>
           </div>

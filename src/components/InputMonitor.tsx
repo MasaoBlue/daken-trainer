@@ -5,13 +5,15 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import type { TFn } from "@/lib/i18n";
-import type { InputEvent } from "../types";
+import type { ControllerInfo, InputEvent } from "../types";
 
 // 入力チェック: キーボードとコントローラーから届いている入力を、判定を通さずそのまま表示する。
 // 手元に無いコントローラーで不具合が出たとき、操作の動画とこの画面があれば状況が分かるようにするためのもの。
 //
 // - キーボード: 押されているキー ("input-event" から)
-// - コントローラー: 機器ごとに、ボタンの ON / OFF、十字キー、軸の生の値と範囲 ("input-monitor" から)
+// - コントローラー: 機器ごとに、ボタンの ON / OFF、十字キー、軸の生の値と範囲 ("input-monitor" から)。
+//   つながっている機器は、操作する前から枠を出す (list_controllers)。認識されているのに入力が来ない機器と、
+//   そもそも認識されていない機器を見分けられるようにするため。抜き差しにも追従する
 // - 軸には、このアプリが判定した向き (− / +) とその回数、直近の値の動きのグラフも出す。
 //   一周して値が折り返す様子や、止めているときの値の揺れが見える
 //
@@ -47,7 +49,8 @@ interface AxisState extends MonitorAxis {
   hist: { t: number; v: number }[]; // 値の履歴 (v は範囲の中での位置 0〜1)
 }
 interface DeviceState {
-  report: MonitorReport;
+  info: ControllerInfo;
+  report: MonitorReport | null; // まだ入力が届いていない機器は null
   axes: Map<string, AxisState>;
 }
 
@@ -59,6 +62,8 @@ const TRACE_H = 48;
 const HAT_ARROWS = ["↑", "→", "↓", "←"];
 
 const hex4 = (n: number) => n.toString(16).toUpperCase().padStart(4, "0");
+// 機器の ID のうち、個体を表す部分 (VID / PID の後ろ)。同じ機種が 2 台あっても別の値になる
+const shortId = (key: string) => key.split("#")[1] ?? key;
 
 interface InputMonitorProps {
   open: boolean;
@@ -83,7 +88,7 @@ export function InputMonitor({ open, onOpenChange, t }: InputMonitorProps) {
       const now = performance.now();
       let dev = devicesRef.current.get(r.device);
       if (!dev) {
-        dev = { report: r, axes: new Map() };
+        dev = { info: { key: r.device, vid: r.vid, pid: r.pid, name: r.name }, report: r, axes: new Map() };
         devicesRef.current.set(r.device, dev);
       }
       dev.report = r;
@@ -111,6 +116,22 @@ export function InputMonitor({ open, onOpenChange, t }: InputMonitorProps) {
     });
     invoke("set_input_monitor", { enabled: true }).catch(console.error);
 
+    // つながっているコントローラーを、操作する前から枠として出す。外された機器の枠は消す
+    let closed = false;
+    const refreshList = async () => {
+      const list = (await invoke<ControllerInfo[] | null>("list_controllers").catch(() => null)) ?? [];
+      if (closed) return;
+      const connected = new Set(list.map((c) => c.key));
+      for (const c of list) {
+        if (!devicesRef.current.has(c.key)) devicesRef.current.set(c.key, { info: c, report: null, axes: new Map() });
+      }
+      for (const key of [...devicesRef.current.keys()]) {
+        if (!connected.has(key)) devicesRef.current.delete(key);
+      }
+    };
+    refreshList();
+    const unDevices = listen("input-devices-changed", () => { refreshList(); });
+
     let raf = 0;
     const loop = () => {
       const now = performance.now();
@@ -131,6 +152,8 @@ export function InputMonitor({ open, onOpenChange, t }: InputMonitorProps) {
     return () => {
       cancelAnimationFrame(raf);
       invoke("set_input_monitor", { enabled: false }).catch(console.error);
+      closed = true;
+      unDevices.then((f) => f());
       unMonitor.then((f) => f());
       unInput.then((f) => f());
     };
@@ -155,11 +178,7 @@ export function InputMonitor({ open, onOpenChange, t }: InputMonitorProps) {
         <DialogHeader>
           <DialogTitle className="text-lg text-muted-foreground">{t("inputCheck")}</DialogTitle>
         </DialogHeader>
-        <p className="text-xs leading-relaxed text-zinc-300">
-          {t("inputCheckDesc")}
-          <br />
-          {t("inputCheckAxisHelp", { sec: HIST_SEC })}
-        </p>
+        <p className="text-xs leading-relaxed text-zinc-300">{t("inputCheckDesc")}</p>
 
         <div className="flex flex-col gap-3 max-h-[640px] overflow-y-auto pr-1">
           {/* キーボード: 押されているキー。高さは固定 */}
@@ -179,7 +198,11 @@ export function InputMonitor({ open, onOpenChange, t }: InputMonitorProps) {
           )}
 
           {devices.map(([devId, dev]) => {
-            const r = dev.report;
+            // まだ入力が届いていない機器は、名前だけの空の枠にする
+            const r: MonitorReport = dev.report ?? {
+              device: devId, name: dev.info.name, vid: dev.info.vid, pid: dev.info.pid,
+              buttonMax: 0, buttons: [], hat: null, hatMask: 0, axes: [], t: 0,
+            };
             const pressed = new Set(r.buttons);
             // 枠は 1〜最大の番号まで並べる。上限を超える番号は、押されているものだけ後ろに足す
             const boxCount = Math.min(r.buttonMax, BUTTON_BOX_MAX);
@@ -188,8 +211,11 @@ export function InputMonitor({ open, onOpenChange, t }: InputMonitorProps) {
               <section key={devId} className="rounded-md border border-border p-2 flex flex-col gap-2">
                 <h3 className="text-xs text-foreground">
                   {r.name || t("inputCheckUnnamed")}
-                  <span className="text-muted-foreground tabular-nums"> (VID {hex4(r.vid)} / PID {hex4(r.pid)})</span>
+                  <span className="text-muted-foreground tabular-nums"> (VID {hex4(r.vid)} / PID {hex4(r.pid)} / ID {shortId(devId)})</span>
                 </h3>
+                {dev.report === null && (
+                  <p className="text-xs text-zinc-400">{t("inputCheckWaiting")}</p>
+                )}
 
                 {(boxCount > 0 || extra.length > 0) && (
                   <div>
