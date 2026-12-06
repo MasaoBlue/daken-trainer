@@ -52,6 +52,9 @@ import { REPO_URL, checkUpdate, type UpdateInfo } from "./lib/update";
 
 // ---- キーコンフィグ ユーティリティ -----------------------------------------
 
+// 鍵盤の順番入力で、入力待ちにしていく順
+const KEY_SEQ = ["KEY1", "KEY2", "KEY3", "KEY4", "KEY5", "KEY6", "KEY7"];
+
 // 設定ファイルのキー設定を、1P 用 / 2P 用の形にそろえる。
 // 1P / 2P に分かれる前の形 (レーン → 割り当て) は、1P 用として扱う
 function normalizeKeyConfigs(raw: unknown): KeyConfigs {
@@ -1334,6 +1337,9 @@ export default function App() {
   // (held = 押しているボタンのレーン、axis = 最後に動いた軸のレーンと時刻)
   const dialogHeldRef = useRef<Set<string>>(new Set());
   const dialogAxisRef = useRef<{ lane: string; at: number } | null>(null);
+  // 鍵盤の順番入力 (1 鍵から 7 鍵まで、押した順に割り当てる) の間、この回で使ったボタンの一覧。していない間は null
+  const seqRef = useRef<string[] | null>(null);
+  const [seqActive, setSeqActive] = useState(false);
   // 一括設定を押して、コントローラーの入力を待っている間 true
   const [bulkWaiting, setBulkWaiting] = useState(false);
   const bulkRef = useRef(false);
@@ -2026,6 +2032,15 @@ export default function App() {
         if (!document.hasFocus()) return;
         if (ev.kind === "ButtonUp") return;
         const target = assigningRef.current;
+        // 鍵盤の順番入力の間: ボタンだけを受け付ける (スクラッチの軸は無視)。
+        // この順番入力の中で既に使ったボタンも無視する (押し間違いや二重反応で、前のレーンが外れないように)
+        const seq = seqRef.current;
+        if (seq) {
+          if (ev.kind !== "ButtonDown") return;
+          const sig = `${ev.source}:${ev.dev ?? ""}:${ev.id}`;
+          if (seq.includes(sig)) return;
+          seq.push(sig);
+        }
         // コントローラーの入力は、その機器の枠に結び付ける
         let slots = controllersRef.current;
         let slot: number | undefined;
@@ -2048,6 +2063,15 @@ export default function App() {
         }
         newCfg[target] = binding;
         applyInput(newCfg, slots, true);
+        // 順番入力の間は、次の鍵盤の入力待ちへ進む。7 鍵まで入れたら終わる
+        const next = seq ? KEY_SEQ[KEY_SEQ.indexOf(target) + 1] : undefined;
+        if (next) {
+          assigningRef.current = next;
+          setAssigningTarget(next);
+          return;
+        }
+        seqRef.current = null;
+        setSeqActive(false);
         // 1 つ割り当てたら入力待ちを終える (続けて別の入力をして、割り当てが変わってしまわないように)
         assigningRef.current = null;
         setAssigningTarget(null);
@@ -2875,10 +2899,29 @@ export default function App() {
     return () => { cancelAnimationFrame(raf); setActiveLanes(new Set()); };
   }, [showConfig]);
 
-  const stopBulk = () => { bulkRef.current = false; setBulkWaiting(false); };
+  // 一括設定と、鍵盤の順番入力の入力待ちをやめる
+  const stopBulk = () => { bulkRef.current = false; setBulkWaiting(false); seqRef.current = null; setSeqActive(false); };
+  // 鍵盤の順番入力: 1 鍵から順に入力待ちにし、ボタンを押すたびに次の鍵盤へ進む
+  const startSeq = () => {
+    stopBulk();
+    setConfirmClear(false);
+    seqRef.current = [];
+    setSeqActive(true);
+    assigningRef.current = KEY_SEQ[0];
+    setAssigningTarget(KEY_SEQ[0]);
+    refreshControllers();
+  };
+  const stopSeq = () => { stopBulk(); assigningRef.current = null; setAssigningTarget(null); };
+  // スクラッチの左右 (↶ と ↷) の割り当てを入れ替える。一括設定などで押し引きが逆になったとき用
+  const swapScratch = () => {
+    stopSeq();
+    const cfg = keyConfigRef.current;
+    applyInput({ ...cfg, SCR_NEG: cfg.SCR_POS ?? null, SCR_POS: cfg.SCR_NEG ?? null }, controllersRef.current, true);
+  };
   const startAssigning = (target: string) => { stopBulk(); assigningRef.current = target; setAssigningTarget(target); };
   // 一括設定: 次に入力が来たコントローラーの、ボタン 1〜7 と X 軸をまとめて割り当てる
   const startBulk = () => {
+    stopBulk();
     assigningRef.current = null; setAssigningTarget(null);
     setConfirmClear(false);
     bulkRef.current = true; setBulkWaiting(true);
@@ -3823,7 +3866,19 @@ export default function App() {
             <span className="text-xs text-muted-foreground">{t("bulkHint")}</span>
           </div>
 
-          <div className={`flex items-center gap-6 mt-2 justify-center ${side === "2P" ? "flex-row-reverse" : ""}`}>
+          <div className={`flex items-start gap-6 mt-5 justify-center ${side === "2P" ? "flex-row-reverse" : ""}`}>
+            <div className="flex flex-col items-center gap-2">
+            {/* スクラッチの左右 (↶ と ↷) の割り当てを入れ替える */}
+            <Button
+              variant="secondary"
+              size="sm"
+              className="h-7 px-3 text-xs border bg-[#2b2b2f] hover:bg-zinc-600 border-zinc-400 text-white"
+              // 一括設定の入力待ちの間は押せない
+              disabled={bulkWaiting || (!keyConfig.SCR_NEG && !keyConfig.SCR_POS)}
+              onClick={swapScratch}
+            >
+              {t("scrSwap")}
+            </Button>
             {/* スクラッチ円 */}
             {/* 外周の輪がノーツの色 (左半分 = ↶、右半分 = ↷。押し引きの色は 1P / 2P で入れ替わる)。
                 未設定の側は薄くする */}
@@ -3868,9 +3923,21 @@ export default function App() {
                 })}
               </div>
             </div>
+            </div>
 
             {/* 鍵盤 */}
             <div className="flex flex-col gap-1">
+              {/* 鍵盤の順番入力: 1 鍵から 7 鍵まで、押した順に割り当てる。幅は固定 (文言が変わっても動かないように) */}
+              <Button
+                variant={seqActive ? "default" : "secondary"}
+                size="sm"
+                className={cn("h-7 w-[168px] mx-auto mb-1 text-xs border", seqActive ? "border-transparent" : "bg-[#2b2b2f] hover:bg-zinc-600 border-zinc-400 text-white")}
+                // 一括設定の入力待ちの間は押せない
+                disabled={bulkWaiting}
+                onClick={() => (seqActive ? stopSeq() : startSeq())}
+              >
+                {t(seqActive ? "cancel" : "seqBind")}
+              </Button>
               <div className="flex gap-1 justify-center">
                 {KEY_DEFS.filter(k => k.black).map(({ id, label }) => {
                   const isAssigning = assigningTarget === id;
@@ -3939,7 +4006,9 @@ export default function App() {
           {/* 入力待ち (個別 / 一括) の間の案内は、今すること なので白の太字で目立たせる。
               ふだんの操作説明も、最初から使える操作なので明るい文字にする (太字にはしない) */}
           <p className={cn("text-sm mt-1 text-center", bulkWaiting || assigningTarget ? "text-white font-bold" : "text-zinc-200")}>
-            {t(bulkWaiting ? "bulkPrompt" : assigningTarget ? "bindPrompt" : "bindHelp")}
+            {bulkWaiting ? t("bulkPrompt")
+              : seqActive && assigningTarget ? t("seqPrompt", { n: assigningTarget.replace("KEY", "") })
+              : t(assigningTarget ? "bindPrompt" : "bindHelp")}
           </p>
           {/* 一括設定の注意書き (機器によって、ボタンの並びやスクラッチの向きが違うことがある)。
               一括設定の入力待ちの間だけ見せる。高さが変わらないよう、行は常に確保する */}

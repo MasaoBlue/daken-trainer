@@ -135,6 +135,10 @@ const ja = {
   scrPush: "押し",
   scrPull: "引き",
   // 一括設定 (キー設定)。押してからコントローラーを操作すると、その機器のボタン 1〜7 と X 軸をまとめて割り当てる
+  // スクラッチの左右の入れ替えと、鍵盤の順番入力 (キー設定)
+  scrSwap: "左右入れ替え",
+  seqBind: "1〜7 を順番に設定",
+  seqPrompt: "{n} 鍵のボタンを入力してください",
   bulkBind: "一括設定",
   bulkHint: "コントローラーのボタン 1〜7 と X 軸をまとめて割り当てます",
   bulkPrompt: "一括設定：使うコントローラーのボタンを押すか、スクラッチを回してください",
@@ -260,6 +264,9 @@ const en: Record<TextKey, string> = {
   unbound: "Not set",
   scrPush: "Push",
   scrPull: "Pull",
+  scrSwap: "Swap left and right",
+  seqBind: "Set 1 to 7 in order",
+  seqPrompt: "Press the button for key {n}",
   bulkBind: "Quick setup",
   bulkHint: "Assigns the controller's buttons 1 to 7 and the X axis in one step",
   bulkPrompt: "Quick setup: press a button or turn the scratch on the controller to use",
