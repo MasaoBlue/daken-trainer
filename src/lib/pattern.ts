@@ -39,6 +39,7 @@ export interface PatternSettings {
   sightSets: number;     // sight / jari: 譜面を何回続けるか (0 = 無限)
   jariCount: number;     // jari: 1 回に出すノーツの数 (3〜10)。入力し終えると、次の譜面をまとめて出す (無限でも同じ)
   jariLimit: number;     // jari: 1 個目の入力から最後の入力までに許す時間 (ms)。0 = 制限なし
+  jariRetryMs: number;   // jari の「続行」: 間違えてから、同じ譜面を出し直すまでの時間 (ms)。この間は失敗の表示を出し、入力は受け付けない
   streamCount: number;   // sight・jari 以外: 入力する段の数 (0 = 無限)
   visible: number;       // sight・jari 以外: 一度に見せる段の数 (1〜7)
   pitch: number;         // お手本の段と段の間隔 (px)。広いと見分けやすく、詰めると読みにくい
@@ -62,6 +63,7 @@ export const PATTERN_SIGHT_COUNTS: ReadonlyArray<number> = [5, 7];
 export const PATTERN_JARI_COUNTS: ReadonlyArray<number> = [3, 4, 5, 6, 7, 8, 9, 10];
 // 0 は制限なし
 export const PATTERN_JARI_LIMITS: ReadonlyArray<number> = [0, 100, 150, 200, 300, 400, 500, 700, 1000, 1500, 2000];
+export const PATTERN_JARI_RETRIES: ReadonlyArray<number> = [200, 300, 500, 700, 1000, 1500, 2000, 3000];
 // 0 は無限
 export const PATTERN_SIGHT_SETS: ReadonlyArray<number> = [1, 3, 5, 10, 0];
 export const PATTERN_STREAM_COUNTS: ReadonlyArray<number> = [10, 20, 30, 50, 0];
@@ -78,7 +80,7 @@ export const PATTERN_TRILL_REPEATS: ReadonlyArray<number> = [1, 2, 3, 4, 6, 8, 1
 export const PATTERN_TRILL_MAX_KEYS = 7;
 
 export const PATTERN_DEFAULTS: PatternSettings = {
-  kind: "sight", sightCount: 7, sightSets: 0, jariCount: 7, jariLimit: 0, streamCount: 20, visible: 3, pitch: 20, chordGap: 0, chordRepeat: true, missEnds: true, includeScr: false, chordSizes: [2],
+  kind: "sight", sightCount: 7, sightSets: 0, jariCount: 7, jariLimit: 0, jariRetryMs: 700, streamCount: 20, visible: 3, pitch: 20, chordGap: 0, chordRepeat: true, missEnds: true, includeScr: false, chordSizes: [2],
   classic: "stairs", classicDir: "up", adjacentCount: 2,
   trillA: [1], trillB: [1], trillRepeat: 4, trillAdjacent: true,
 };
@@ -119,6 +121,7 @@ export function normalizePatternSettings(raw: Partial<PatternSettings> | undefin
     sightSets: pick(raw?.sightSets, PATTERN_SIGHT_SETS, d.sightSets),
     jariCount: pick(raw?.jariCount, PATTERN_JARI_COUNTS, d.jariCount),
     jariLimit: pick(raw?.jariLimit, PATTERN_JARI_LIMITS, d.jariLimit),
+    jariRetryMs: pick(raw?.jariRetryMs, PATTERN_JARI_RETRIES, d.jariRetryMs),
     streamCount: pick(raw?.streamCount, PATTERN_STREAM_COUNTS, d.streamCount),
     visible: pick(raw?.visible, PATTERN_VISIBLES, d.visible),
     pitch: pick(raw?.pitch, PATTERN_PITCHES, d.pitch),
@@ -163,8 +166,6 @@ const SCR_GRACE_MS = 150;
 // 段を入力し終えた直後、この時間のうちに来た「次の段に無いレーン」の入力は、
 // 次の段の押し間違いではなく、入力し終えた段への押しすぎ (多い) として扱う
 const EXTRA_AFTER_MS = 80;
-// jari の「続行」で間違えたとき、失敗の表示を出してから同じ譜面を出し直すまでの時間 (この間の入力は受け付けない)
-export const PATTERN_RETRY_MS = 700;
 // jari の制限時間を、入力が無いまま過ぎたと見なすまでの余裕
 // (入力の時刻は検知した時刻なので、描画のたびの確認より少し遅れて届くことがある)
 const LATE_SLACK_MS = 30;
@@ -658,7 +659,7 @@ export class PatternEngine {
     } else {
       if (this.settings.kind === "jari") {
         // jari の「続行」: 間違えたら失敗の表示を出し、少し間をあけてから、今の譜面を最初のノーツからやり直す
-        this.retryAt = t + PATTERN_RETRY_MS;
+        this.retryAt = t + this.settings.jariRetryMs;
         const left = this.rows.slice(this.index);
         this.retryView = { rows: prev ? [row, ...left] : left, fail: { kind, at: t, row, pressed, extra, prev } };
         this.index = 0;

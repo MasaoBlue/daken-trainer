@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils";
 import { emphasize } from "@/lib/emphasize";
 import type { TFn, TextKey } from "@/lib/i18n";
 import {
-  CLASSIC_DIRS, CLASSIC_IDS, PATTERN_ADJACENT_COUNTS, PATTERN_JARI_COUNTS, PATTERN_JARI_LIMITS, patternIsSets, patternSetSize, PATTERN_CHORD_SIZES, PATTERN_KINDS, PATTERN_SIGHT_COUNTS,
+  CLASSIC_DIRS, CLASSIC_IDS, PATTERN_ADJACENT_COUNTS, PATTERN_JARI_COUNTS, PATTERN_JARI_LIMITS, PATTERN_JARI_RETRIES, patternIsSets, patternSetSize, PATTERN_CHORD_SIZES, PATTERN_KINDS, PATTERN_SIGHT_COUNTS,
   PATTERN_CHORD_GAPS, PATTERN_PITCHES, PATTERN_TRILL_KEYS, PATTERN_TRILL_REPEATS, PATTERN_SIGHT_SETS, PATTERN_STREAM_COUNTS, PATTERN_VISIBLES, classicHasDir, patternGoal, trillPairs,
   type ClassicDir, type ClassicId, type PatternEngine, type PatternKind, type PatternMissKind, type PatternSettings,
 } from "@/lib/pattern";
@@ -322,6 +322,9 @@ export default function PatternMode({
               onChange={(v) => set({ missEnds: v === "end" })} className="w-[84px]"
             />
           ))}
+          {/* ジャリの「続行」: 間違えてから、同じ譜面を出し直すまでの時間 */}
+          {settings.kind === "jari" && !settings.missEnds && row(t("patJariRetry"),
+            smallSelect(settings.jariRetryMs, PATTERN_JARI_RETRIES, n => `${n}ms`, jariRetryMs => set({ jariRetryMs }), "w-[88px]"))}
           {/* 同時押しで、最初の入力から最後の入力までに許す時間。制限なしは、先に押した鍵盤を離す前に入力すればよい */}
           {hasChord && row(t("patChordGap"),
             smallSelect(settings.chordGap, PATTERN_CHORD_GAPS, n => n === 0 ? t("patNoLimit") : `${n}ms`, chordGap => set({ chordGap }), "w-[88px]"))}

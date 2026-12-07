@@ -182,13 +182,14 @@ export function drawPatternGuide(
     ctx.textAlign = "left";
   } else if (eng.retryView) {
     // jari で間違えた直後: 間違えた瞬間のお手本を、間違えた段を一番下にして出す (印の付け方は、間違えて終わったときと同じ)。
-    // 欄を赤くし、「MISS」に間違いの種類 (多い / 足りない / 誤入力 / 時間切れ) を添える。少し間をあけて、同じ譜面を出し直す
+    // 欄を赤くして「MISS」を出す。押し間違いは印で分かるので、文字は「MISS」だけ。時間切れのときだけ、その旨を添える。
+    // 設定の時間だけ間をあけて、同じ譜面を出し直す
     ctx.fillStyle = MISS_COLOR;
     ctx.globalAlpha = 0.14;
     ctx.fillRect(0, 0, width, H);
     ctx.globalAlpha = 1;
     drawMarked(eng.retryView.rows, eng.retryView.fail);
-    const label = "MISS  " + missText[eng.retryView.fail.kind];
+    const label = eng.retryView.fail.kind === "late" ? "MISS  " + missText.late : "MISS";
     ctx.font = "bold 14px monospace";
     const tw = ctx.measureText(label).width;
     // 間違えた段 (一番下) に重ならないよう、文字は欄の上寄りに置く
