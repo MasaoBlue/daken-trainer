@@ -91,10 +91,8 @@ export function drawPatternGuide(
         const r = noteRect(id, yBottom);
         if (!r) continue;
         const hit = marked && fail.pressed.includes(id);
-        ctx.globalAlpha = j === 0 ? 1 : 0.6;
         ctx.fillStyle = r.color;
         ctx.fillRect(r.x, r.y, r.w, r.h);
-        ctx.globalAlpha = 1;
         // 押せたレーンは緑の枠、足りなかったレーンは赤い枠で囲む (お手本のノーツは残す)。
         // 白鍵のノーツと見分けがつくよう、枠は白にしない
         if (hit || (marked && fail.kind === "short")) {
@@ -147,22 +145,18 @@ export function drawPatternGuide(
       const row = eng.rows[eng.index + j];
       // 位置は整数にそろえる (小数のままだと、ノーツの縁がにじんでちらつく)
       const yBottom = Math.round(baseY - j * pitch - drop);
-      // 次に入力する段 (一番下) だけを明るく、その上は少し暗くする
-      const dim = j === 0 ? 1 : 0.6;
+      // 表示している段は、どれも通常の色で出す (次に入力する段だけを明るくはしない)
       for (const id of row) {
         const r = noteRect(id, yBottom);
         if (!r) continue;
-        ctx.globalAlpha = dim;
         ctx.fillStyle = r.color;
         ctx.fillRect(r.x, r.y, r.w, r.h);
         // 同時押しの途中: もう入力したレーンは緑の枠で示す
         if (j === 0 && eng.pressed.has(id)) {
-          ctx.globalAlpha = 1;
           ctx.strokeStyle = CLEAR_COLOR; ctx.lineWidth = 2;
           ctx.strokeRect(r.x - 1, r.y - 1, r.w + 2, r.h + 2);
         }
       }
-      ctx.globalAlpha = 1;
     }
 
     // 入力できた段: ノーツのあった位置から光が広がって消える
