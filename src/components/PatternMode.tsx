@@ -245,13 +245,23 @@ export default function PatternMode({
               {trillSelect(settings.trillB, settings.trillA, trillB => set({ trillB }))}
             </div>
           ))}
+          {/* 隣接と、形の変わり目で同じレーンが続くのを許すか。行を増やさないよう、1 行に並べる */}
           {settings.kind === "trill" && (
-            <div className="h-6 flex items-center gap-2" title={t("patTrillAdjacentHint")}>
-              <Checkbox
-                id="pattern-trill-adj" checked={settings.trillAdjacent} disabled={locked}
-                onCheckedChange={(c) => set({ trillAdjacent: !!c })}
-              />
-              <Label htmlFor="pattern-trill-adj" className="text-xs cursor-pointer">{t("patTrillAdjacent")}</Label>
+            <div className="h-6 flex items-center justify-between">
+              <div className="flex items-center gap-1" title={t("patTrillAdjacentHint")}>
+                <Checkbox
+                  id="pattern-trill-adj" checked={settings.trillAdjacent} disabled={locked}
+                  onCheckedChange={(c) => set({ trillAdjacent: !!c })}
+                />
+                <Label htmlFor="pattern-trill-adj" className="text-xs cursor-pointer">{t("patTrillAdjacent")}</Label>
+              </div>
+              <div className="flex items-center gap-1" title={t("patTrillRepeatHint")}>
+                <Checkbox
+                  id="pattern-trill-rep" checked={settings.chordRepeat} disabled={locked}
+                  onCheckedChange={(c) => set({ chordRepeat: !!c })}
+                />
+                <Label htmlFor="pattern-trill-rep" className="text-xs cursor-pointer">{t("patChordRepeat")}</Label>
+              </div>
             </div>
           )}
           {/* 皿絡み: 前の段と同じレーンが続く段を出すか (同時押しと同じ設定) */}

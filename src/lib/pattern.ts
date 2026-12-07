@@ -37,7 +37,7 @@ export interface PatternSettings {
   pitch: number;         // お手本の段と段の間隔 (px)。広いと見分けやすく、詰めると読みにくい
   chordGap: number;      // 同時押しで、最初の入力から最後の入力までに許す時間 (ms)。0 = 制限なし (押している間に入力すればよい)
   includeScr: boolean;   // sight / chord: スクラッチを混ぜるか
-  chordRepeat: boolean;  // chord / scratch / classic の adjacent・adjrand: 前の段と同じレーンが続く段を出すか (false = 続けて同じレーンを出さない)
+  chordRepeat: boolean;  // chord / scratch / trill (形の変わり目) / classic の adjacent・adjrand: 前の段と同じレーンが続く段を出すか (false = 続けて同じレーンを出さない)
   missEnds: boolean;     // 間違えたら終わるか (false = ミスを数えて続ける)
   chordSizes: number[];  // chord: 同時に押す数の候補 (1〜7 から 1 つ以上。この中からランダムに選ぶ。1 は単独のノーツ)
   classic: ClassicId;    // classic: 形
@@ -277,6 +277,15 @@ export function makeRowSource(s: PatternSettings, side: "1P" | "2P", rand: () =>
         const bad = (x: [PatternRow, PatternRow]) => before !== null && (
           (sameRow(x[0], before[0]) && sameRow(x[1], before[1])) || sameRow(x[0], before[1]));
         for (let i = 0; i < 40 && bad(next); i++) next = makeShape();
+        if (before !== null && !s.chordRepeat) {
+          // 同じレーンを続けない設定: 形の変わり目で連打にならないよう、前の形の最後の段と
+          // 重なる鍵盤が一番少ない形を選ぶ (いくつか作って比べる。鍵盤が多いと重なりは残る)
+          const overlap = (x: [PatternRow, PatternRow]) => x[0].filter(l => before[1].includes(l)).length;
+          for (let i = 0; i < 60 && overlap(next) > 0; i++) {
+            const other = makeShape();
+            if (!bad(other) && overlap(other) < overlap(next)) next = other;
+          }
+        }
         shape = next;
         left = s.trillRepeat * 2;
       }
