@@ -15,8 +15,8 @@
 // sight は、回数を決めたときは 1 回分 (sightCount 個) を入力し終えるとすぐ次の譜面を出す。
 // 無限のときは回で区切らず、sightCount 個が見えた状態でノーツを途切れずに出し続ける
 
-export type PatternKind = "sight" | "scratch" | "chord" | "classic";
-export const PATTERN_KINDS: ReadonlyArray<PatternKind> = ["sight", "scratch", "chord", "classic"];
+export type PatternKind = "sight" | "scratch" | "chord" | "classic" | "trill";
+export const PATTERN_KINDS: ReadonlyArray<PatternKind> = ["sight", "scratch", "chord", "classic", "trill"];
 
 // 定番の形。stairs〜adjacent は「階段」の仲間で、向き (上り / 下り / 連続) を選べる。
 // adjacent = 隣接同時階段 (隣り合う 2 つを階段のように)、adjrand = 隣接同時 (隣り合う同時押しを、位置を決めずに出す)
@@ -43,6 +43,11 @@ export interface PatternSettings {
   classic: ClassicId;    // classic: 形
   classicDir: ClassicDir; // classic: 向き (階段の仲間だけ)
   adjacentCount: number; // classic の adjrand: 同時に押す数 (1〜7)
+  // trill: 2 つの組 (A と B) を交互に入力する。trillA / trillB はそれぞれの組の鍵盤の数 (1〜4。合わせて 7 まで)
+  trillA: number;
+  trillB: number;
+  trillRepeat: number;    // trill: 同じ形 (A → B) を何回繰り返してから、次の形に変えるか
+  trillAdjacent: boolean; // trill: 使う鍵盤を隣り合うレーンだけにするか (12-3 や 13-2 は可、12-4 は不可)
 }
 
 export const PATTERN_SIGHT_COUNTS: ReadonlyArray<number> = [5, 7];
@@ -56,10 +61,15 @@ export const PATTERN_PITCHES: ReadonlyArray<number> = Array.from({ length: 20 },
 // 0 は制限なし
 export const PATTERN_CHORD_GAPS: ReadonlyArray<number> = [50, 100, 200, 500, 0];
 export const PATTERN_CHORD_SIZES: ReadonlyArray<number> = [1, 2, 3, 4, 5, 6, 7];
+export const PATTERN_TRILL_KEYS: ReadonlyArray<number> = [1, 2, 3, 4];
+export const PATTERN_TRILL_REPEATS: ReadonlyArray<number> = [1, 2, 3, 4, 6, 8, 16];
+// トリルの 2 つの組を合わせた鍵盤の数の上限 (鍵盤は 7 つなので、4-4 は選べない)
+export const PATTERN_TRILL_MAX_KEYS = 7;
 
 export const PATTERN_DEFAULTS: PatternSettings = {
   kind: "sight", sightCount: 7, sightSets: 0, streamCount: 20, visible: 3, pitch: 20, chordGap: 0, chordRepeat: true, missEnds: true, includeScr: false, chordSizes: [2],
   classic: "stairs", classicDir: "up", adjacentCount: 2,
+  trillA: 1, trillB: 1, trillRepeat: 4, trillAdjacent: true,
 };
 
 // 同時に押す数の候補を、使える値 (1〜7 の重複なし・昇順・1 つ以上) に直す。
@@ -78,6 +88,8 @@ export function normalizePatternSettings(raw: Partial<PatternSettings> | undefin
   const d = PATTERN_DEFAULTS;
   const pick = <T,>(v: unknown, options: ReadonlyArray<T>, fallback: T): T =>
     options.includes(v as T) ? (v as T) : fallback;
+  const trillA = pick(raw?.trillA, PATTERN_TRILL_KEYS, d.trillA);
+  const trillB = pick(raw?.trillB, PATTERN_TRILL_KEYS, d.trillB);
   return {
     kind: pick(raw?.kind, PATTERN_KINDS, d.kind),
     sightCount: pick(raw?.sightCount, PATTERN_SIGHT_COUNTS, d.sightCount),
@@ -93,6 +105,11 @@ export function normalizePatternSettings(raw: Partial<PatternSettings> | undefin
     classic: pick(raw?.classic, CLASSIC_IDS, d.classic),
     classicDir: pick(raw?.classicDir, CLASSIC_DIRS, d.classicDir),
     adjacentCount: pick(raw?.adjacentCount, PATTERN_ADJACENT_COUNTS, d.adjacentCount),
+    trillA,
+    // 合わせて 7 を超える組み合わせ (4-4) は、B を減らして収める
+    trillB: Math.min(trillB, PATTERN_TRILL_MAX_KEYS - trillA),
+    trillRepeat: pick(raw?.trillRepeat, PATTERN_TRILL_REPEATS, d.trillRepeat),
+    trillAdjacent: typeof raw?.trillAdjacent === "boolean" ? raw.trillAdjacent : d.trillAdjacent,
   };
 }
 
@@ -238,6 +255,35 @@ export function makeRowSource(s: PatternSettings, side: "1P" | "2P", rand: () =>
       const scr = s.includeScr && rand() < 0.3 && (s.chordRepeat || !last.includes("SCR"));
       return scr ? ["SCR", ...keys] : keys;
     });
+  }
+  if (s.kind === "trill") {
+    // トリル: 2 つの組 (A と B) を交互に出す。trillRepeat 回 (A → B で 1 回) 繰り返したら、次の形に変える
+    const a = s.trillA, b = s.trillB, n = a + b;
+    const inOrder = (keys: string[]) => KEYS.filter(k => keys.includes(k));
+    const makeShape = (): [PatternRow, PatternRow] => {
+      // 隣接: 隣り合う n レーンのかたまりから選ぶ (かたまりの中での分け方は自由)
+      const start = Math.floor(rand() * (8 - n));
+      const pool = s.trillAdjacent ? KEYS.slice(start, start + n) : pickSome(KEYS, n, rand);
+      const first = pickSome(pool, a, rand);
+      return [inOrder(first), inOrder(pool.filter(k => !first.includes(k)))];
+    };
+    let shape: [PatternRow, PatternRow] | null = null;
+    let left = 0;
+    return () => {
+      if (left === 0 || shape === null) {
+        const before = shape;
+        let next = makeShape();
+        // 前と同じ形 (A と B が入れ替わっただけのものも) と、前の形の最後の段と同じ段から始まる形は避ける
+        const bad = (x: [PatternRow, PatternRow]) => before !== null && (
+          (sameRow(x[0], before[0]) && sameRow(x[1], before[1])) || sameRow(x[0], before[1]));
+        for (let i = 0; i < 40 && bad(next); i++) next = makeShape();
+        shape = next;
+        left = s.trillRepeat * 2;
+      }
+      const row = shape[left % 2 === 0 ? 0 : 1];
+      left--;
+      return row;
+    };
   }
   if (s.classic === "adjrand") {
     // 隣接同時: 隣り合う adjacentCount 個の同時押しを、位置を決めずに出す
