@@ -207,8 +207,25 @@ export default function PatternMode({
               onChange={(classicDir) => set({ classicDir })} className="w-[108px]"
             />
           ))}
-          {settings.kind === "classic" && settings.classic === "adjacent" && row(t("patAdjCount"),
-            smallSelect(settings.adjacentCount, PATTERN_ADJACENT_COUNTS, n => String(n), adjacentCount => set({ adjacentCount })))}
+          {/* 隣接同時: 同時に押す数と、前の段と同じレーンが続く段を出すか (同時押し・皿絡みと同じ設定)。
+              行を増やすと欄の高さに収まらないので、1 行にまとめる */}
+          {settings.kind === "classic" && settings.classic === "adjacent" && (
+            <div className="h-6 flex items-center justify-between gap-1">
+              <div className="flex items-center gap-1 min-w-0">
+                <span className="text-xs text-muted-foreground shrink-0">{t("patAdjCount")}</span>
+                <span title={t("patAdjCount")}>
+                  {smallSelect(settings.adjacentCount, PATTERN_ADJACENT_COUNTS, n => String(n), adjacentCount => set({ adjacentCount }), "w-[38px] px-1.5 gap-0.5")}
+                </span>
+              </div>
+              <div className="flex items-center gap-1 shrink-0" title={t("patChordRepeatHint")}>
+                <Checkbox
+                  id="pattern-repeat-adj" checked={settings.chordRepeat} disabled={locked}
+                  onCheckedChange={(c) => set({ chordRepeat: !!c })}
+                />
+                <Label htmlFor="pattern-repeat-adj" className="text-xs cursor-pointer">{t("patAdjRepeat")}</Label>
+              </div>
+            </div>
+          )}
           {/* 皿絡み: 前の段と同じレーンが続く段を出すか (同時押しと同じ設定) */}
           {settings.kind === "scratch" && (
             <div className="h-6 flex items-center gap-2" title={t("patChordRepeatHint")}>

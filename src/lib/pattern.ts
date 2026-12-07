@@ -36,19 +36,19 @@ export interface PatternSettings {
   pitch: number;         // お手本の段と段の間隔 (px)。広いと見分けやすく、詰めると読みにくい
   chordGap: number;      // 同時押しで、最初の入力から最後の入力までに許す時間 (ms)。0 = 制限なし (押している間に入力すればよい)
   includeScr: boolean;   // sight / chord: スクラッチを混ぜるか
-  chordRepeat: boolean;  // chord / scratch: 前の段と同じレーンが続く段を出すか (false = 続けて同じレーンを出さない)
+  chordRepeat: boolean;  // chord / scratch / classic の adjacent: 前の段と同じレーンが続く段を出すか (false = 続けて同じレーンを出さない)
   missEnds: boolean;     // 間違えたら終わるか (false = ミスを数えて続ける)
   chordSizes: number[];  // chord: 同時に押す数の候補 (1〜7 から 1 つ以上。この中からランダムに選ぶ。1 は単独のノーツ)
   classic: ClassicId;    // classic: 形
   classicDir: ClassicDir; // classic: 向き (階段の仲間だけ)
-  adjacentCount: number; // classic の adjacent: 同時に押す数 (2〜6)
+  adjacentCount: number; // classic の adjacent: 同時に押す数 (1〜7)
 }
 
 export const PATTERN_SIGHT_COUNTS: ReadonlyArray<number> = [5, 7];
 // 0 は無限
 export const PATTERN_SIGHT_SETS: ReadonlyArray<number> = [1, 3, 5, 10, 0];
 export const PATTERN_STREAM_COUNTS: ReadonlyArray<number> = [10, 20, 30, 50, 0];
-export const PATTERN_ADJACENT_COUNTS: ReadonlyArray<number> = [2, 3, 4, 5, 6];
+export const PATTERN_ADJACENT_COUNTS: ReadonlyArray<number> = [1, 2, 3, 4, 5, 6, 7];
 export const PATTERN_VISIBLES: ReadonlyArray<number> = [1, 2, 3, 4, 5, 6, 7];
 // 5〜100px を 5 刻み
 export const PATTERN_PITCHES: ReadonlyArray<number> = Array.from({ length: 20 }, (_, i) => (i + 1) * 5);
@@ -160,7 +160,18 @@ function classicSteps(s: PatternSettings): number[][] {
     // 隣接同時: 隣り合う adjacentCount 個の同時押しを、隣へずらしていく
     case "adjacent": {
       const n = s.adjacentCount;
-      return Array.from({ length: 8 - n }, (_, i) => Array.from({ length: n }, (_, j) => i + 1 + j));
+      const win = (a: number) => Array.from({ length: n }, (_, j) => a + j);
+      if (s.chordRepeat) return Array.from({ length: 8 - n }, (_, i) => win(i + 1));
+      // 同じレーンを続けない設定: 1 つずつではなく、同時に押す数のぶんだけずらして重ならないようにする
+      const starts: number[] = [];
+      for (let a = 1; a <= 8 - n; a += n) starts.push(a);
+      // 4 つ以上は重ならない並びが無いので、重なりが一番少ない両端の 2 段にする (7 つは 1 段しか無い)
+      if (starts.length < 2) return 8 - n > 1 ? [win(1), win(8 - n)] : [win(1)];
+      // 右端に寄せた並びも重ならずにつなげられるなら、続けて出す (2 つ: 12 34 56 → 23 45 67)。
+      // こうすると右端のレーンも使える
+      const off = 8 - n - starts[starts.length - 1];
+      const all = off > 0 && off < starts[starts.length - 1] - n ? [...starts, ...starts.map(a => a + off)] : starts;
+      return all.map(win);
     }
     default: return [];
   }
@@ -246,7 +257,7 @@ export function makeRowSource(s: PatternSettings, side: "1P" | "2P", rand: () =>
   let dir = rand() < 0.5 ? 1 : -1;
   let first = true;
   return () => {
-    if (first) { first = false; return toRow(steps[pos]); }
+    if (first || last === 0) { first = false; return toRow(steps[pos]); }
     if (rand() < MIXED_TURN) dir = -dir;
     if (pos + dir < 0 || pos + dir > last) dir = -dir;
     pos += dir;
