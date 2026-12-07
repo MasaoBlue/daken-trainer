@@ -13,7 +13,7 @@
 import type { LaneDef } from "../types";
 import {
   PATTERN_DROP_MS, PATTERN_HIT_FX_MS, PATTERN_MISS_FX_MS, makeRowSource,
-  type PatternEngine, type PatternRow,
+  type PatternEngine, type PatternFail, type PatternMissKind, type PatternRow,
 } from "./pattern";
 
 // ノーツの厚み (px)。段の間隔は設定 (PatternSettings.pitch) で選ぶ。
@@ -21,6 +21,8 @@ import {
 const NOTE_H = 8;
 const noteH = (pitch: number) => Math.max(2, Math.min(NOTE_H, pitch - 1));
 const BOTTOM_PAD = 6;
+// jari の制限時間のバーの太さ (BOTTOM_PAD の中に収める。ノーツには重ならない)
+const LIMIT_BAR_H = 4;
 // お手本の欄の高さ。表示する段数 × 段の間隔で決まる (案内の文字が入る高さは下回らない)。
 // 入力履歴の欄が無くならないよう、上限を設ける (超える分の段は、欄の上にはみ出して見えない)
 const MIN_BAND_H = 28;
@@ -54,6 +56,8 @@ export function drawPatternGuide(
   viewT: number | null,
   // 譜面を出していない間に出す案内 (「入力で開始」)
   prompt: string,
+  // 間違いの種類の呼び名 (jari で間違えた直後の「MISS」に添える)
+  missText: Record<PatternMissKind, string>,
 ) {
   const pitch = eng.settings.pitch;
   const H = patternBandH(eng);
@@ -89,16 +93,14 @@ export function drawPatternGuide(
     ctx.globalAlpha = 1;
   };
 
-  // 過去を表示している間と、結果が出ている間: その時刻のお手本を動きなしで出す
-  if (viewT !== null || eng.phase === "done") {
-    const view = eng.viewAt(viewT ?? now);
-    const fail = view.fail;
+  // お手本を動きなしで出す。fail があれば、一番下の段に「正解と実際」の印を付ける
+  const drawMarked = (rows: PatternRow[], fail: PatternFail | null) => {
     // 間違えたあとの時刻: 問題のあるレーン (足りなかった / 余分に押した) を赤くする
     if (fail) tintLanes(fail.kind === "short" ? fail.row.filter(l => !fail.pressed.includes(l)) : fail.extra, 0.3);
-    for (let j = Math.min(eng.visible, view.rows.length) - 1; j >= 0; j--) {
+    for (let j = Math.min(eng.visible, rows.length) - 1; j >= 0; j--) {
       const yBottom = baseY - j * pitch;
       const marked = j === 0 && fail !== null;
-      for (const id of view.rows[j]) {
+      for (const id of rows[j]) {
         const r = noteRect(id, yBottom);
         if (!r) continue;
         const hit = marked && fail.pressed.includes(id);
@@ -122,6 +124,13 @@ export function drawPatternGuide(
         ctx.setLineDash([]);
       }
     }
+  };
+
+  // 過去を表示している間と、結果が出ている間: その時刻のお手本を動きなしで出す
+  if (viewT !== null || eng.phase === "done") {
+    const view = eng.viewAt(viewT ?? now);
+    const fail = view.fail;
+    drawMarked(view.rows, fail);
     const verdict = eng.phase === "done" ? eng.result?.verdict : null;
     ctx.fillStyle = verdict === "failed" || fail ? MISS_COLOR : verdict ? CLEAR_COLOR : "#a1a1aa";
     ctx.fillRect(0, H - 2, width, 2);
@@ -171,6 +180,25 @@ export function drawPatternGuide(
     ctx.textAlign = "center";
     ctx.fillText(label, width / 2, H / 2 + 4);
     ctx.textAlign = "left";
+  } else if (eng.retryView) {
+    // jari で間違えた直後: 間違えた瞬間のお手本を、間違えた段を一番下にして出す (印の付け方は、間違えて終わったときと同じ)。
+    // 欄を赤くし、「MISS」に間違いの種類 (多い / 足りない / 誤入力 / 時間切れ) を添える。少し間をあけて、同じ譜面を出し直す
+    ctx.fillStyle = MISS_COLOR;
+    ctx.globalAlpha = 0.14;
+    ctx.fillRect(0, 0, width, H);
+    ctx.globalAlpha = 1;
+    drawMarked(eng.retryView.rows, eng.retryView.fail);
+    const label = "MISS  " + missText[eng.retryView.fail.kind];
+    ctx.font = "bold 14px monospace";
+    const tw = ctx.measureText(label).width;
+    // 間違えた段 (一番下) に重ならないよう、文字は欄の上寄りに置く
+    const ty = Math.min(Math.round(H / 2), 16);
+    ctx.fillStyle = "rgba(11, 11, 11, 0.85)";
+    ctx.fillRect(Math.round(width / 2 - tw / 2) - 8, ty - 11, Math.ceil(tw) + 16, 22);
+    ctx.fillStyle = MISS_COLOR;
+    ctx.textAlign = "center";
+    ctx.fillText(label, width / 2, ty + 5);
+    ctx.textAlign = "left";
   } else {
     // 上の段が下りてくる動き: 入力し終えた段の数だけ上から始めて、減速しながら元の位置まで下ろす。
     // 残りを一定の割合で減らしていく (動き出しが速く、止まる手前でゆっくりになる)
@@ -185,14 +213,6 @@ export function drawPatternGuide(
     st.at = now;
     const drop = st.offset * pitch;
     const visible = eng.visible;
-    // jari で間違えた直後: 欄を赤くし、譜面を薄くして「MISS」を出す (少し間をあけて、同じ譜面を出し直す)
-    const retrying = eng.retryAt !== null;
-    if (retrying) {
-      ctx.fillStyle = MISS_COLOR;
-      ctx.globalAlpha = 0.16;
-      ctx.fillRect(0, 0, width, H);
-      ctx.globalAlpha = 1;
-    }
     for (let j = Math.min(visible, eng.rows.length - eng.index) - 1; j >= 0; j--) {
       const row = eng.rows[eng.index + j];
       // 位置は整数にそろえる (小数のままだと、ノーツの縁がにじんでちらつく)
@@ -201,27 +221,14 @@ export function drawPatternGuide(
       for (const id of row) {
         const r = noteRect(id, yBottom);
         if (!r) continue;
-        ctx.globalAlpha = retrying ? 0.3 : 1;
         ctx.fillStyle = r.color;
         ctx.fillRect(r.x, r.y, r.w, r.h);
-        ctx.globalAlpha = 1;
         // 同時押しの途中: もう入力したレーンは緑の枠で示す
         if (j === 0 && eng.pressed.has(id)) {
           ctx.strokeStyle = CLEAR_COLOR; ctx.lineWidth = 2;
           ctx.strokeRect(r.x - 1, r.y - 1, r.w + 2, r.h + 2);
         }
       }
-    }
-
-    if (retrying) {
-      ctx.font = "bold 15px monospace";
-      const tw = ctx.measureText("MISS").width;
-      ctx.fillStyle = "rgba(11, 11, 11, 0.8)";
-      ctx.fillRect(Math.round(width / 2 - tw / 2) - 8, Math.round(H / 2) - 11, Math.ceil(tw) + 16, 22);
-      ctx.fillStyle = MISS_COLOR;
-      ctx.textAlign = "center";
-      ctx.fillText("MISS", width / 2, H / 2 + 5);
-      ctx.textAlign = "left";
     }
 
     // 入力できた段: ノーツのあった位置から光が広がって消える
@@ -240,6 +247,15 @@ export function drawPatternGuide(
   }
 
   // 一番下の線 (ここが入力の位置)
-  ctx.fillStyle = "#a1a1aa";
-  ctx.fillRect(0, H - 2, width, 2);
+  const left = eng.limitLeft(now);
+  if (left === null) {
+    ctx.fillStyle = "#a1a1aa";
+    ctx.fillRect(0, H - 2, width, 2);
+  } else {
+    // jari の制限時間: 線を太くして残り時間のバーにする。1 個目を入力すると、右から左へ減っていく
+    ctx.fillStyle = "#3f3f46";
+    ctx.fillRect(0, H - LIMIT_BAR_H, width, LIMIT_BAR_H);
+    ctx.fillStyle = "#e4e4e7";
+    ctx.fillRect(0, H - LIMIT_BAR_H, Math.round(width * left), LIMIT_BAR_H);
+  }
 }

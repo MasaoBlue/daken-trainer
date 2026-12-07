@@ -48,7 +48,7 @@ import { ModeSelect } from "./components/ModeSelect";
 import PatternMode from "./components/PatternMode";
 import VideoPanel, { VIDEO_W } from "./components/VideoPanel";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
-import { PatternEngine, PATTERN_DEFAULTS, PATTERN_FREEZE_DELAY_MS, normalizePatternSettings, type PatternSettings } from "./lib/pattern";
+import { PatternEngine, PATTERN_DEFAULTS, PATTERN_FREEZE_DELAY_MS, normalizePatternSettings, type PatternMissKind, type PatternSettings } from "./lib/pattern";
 import { drawPatternGuide, patternBandH } from "./lib/patternDraw";
 import { InputMonitor } from "./components/InputMonitor";
 
@@ -1497,6 +1497,8 @@ export default function App() {
   }, [showVideo]);
   // お手本の欄に出す案内 (「入力で開始」)。描画ループから読むので ref にも持つ
   const patternPromptRef = useRef("");
+  // 間違いの種類の呼び名 (お手本の欄の「MISS」に添える)
+  const patternMissTextRef = useRef<Record<PatternMissKind, string>>({ extra: "", short: "", wrong: "", late: "" });
   const sustainSettingsRef = useRef<SustainSettings>(SUSTAIN_DEFAULTS);
   // 今のモードの目標回数 (Constant / Sustain で回数を選んでいるときだけ。∞ や他のモードは null)。
   // グラフの目印用に描画ループから読むので、描画のたびに最新値を入れる
@@ -2805,7 +2807,7 @@ export default function App() {
           ctxRef.current.clip();
           // 入力履歴をさかのぼっている間は、その時刻に出ていたお手本を出す
           drawPatternGuide(ctxRef.current, patternEngine, orderedLanes, canvasRef.current.width, nowMs,
-            pb.mode === "live" ? null : viewNowMs, patternPromptRef.current);
+            pb.mode === "live" ? null : viewNowMs, patternPromptRef.current, patternMissTextRef.current);
           ctxRef.current.restore();
         }
       }
@@ -3067,6 +3069,7 @@ export default function App() {
   );
 
   patternPromptRef.current = t("promptStart");
+  patternMissTextRef.current = { extra: t("patMissExtra"), short: t("patMissShort"), wrong: t("patMissWrong"), late: t("patMissLate") };
 
   // お手本のクラップの切り替え。今のモードの目標の間隔で鳴らし、入力が始まったら止める。
   // モードの目標に付く設定なので、鳴るモード (Free / Constant / Sustain) のカードの中に差し込む

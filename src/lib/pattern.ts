@@ -449,6 +449,8 @@ export class PatternEngine {
   lastMissKind: PatternMissKind | null = null; // 直前の間違いの種類
   // jari の「続行」で間違えたあと、同じ譜面を出し直す時刻 (失敗の表示を出している間だけ値が入る)
   retryAt: number | null = null;
+  // その間に出す、間違えた瞬間のお手本 (間違えた段を一番下にしたもの) と、間違いの中身
+  retryView: { rows: PatternRow[]; fail: PatternFail } | null = null;
   private setFirstAt = 0;       // jari: 今の譜面の 1 個目を入力した時刻
   private log: PatternLogEntry[] = [];
   private lastRow: PatternRow | null = null;
@@ -483,6 +485,7 @@ export class PatternEngine {
   reset() {
     this.retryRows = null;
     this.retryAt = null;
+    this.retryView = null;
     this.phase = "ready";
     this.armed = true;
     this.rows = [];
@@ -559,6 +562,14 @@ export class PatternEngine {
   }
   // jari の制限時間 (ms)。制限なし・jari 以外は 0
   private get jariLimit() { return this.settings.kind === "jari" ? this.settings.jariLimit : 0; }
+  // jari の制限時間の残り (1 = まるごと残っている、0 = 使い切った)。制限時間が無いとき・入力中でないときは null。
+  // 1 個目を入力するまでは減らない。失敗の表示を出している間は 0
+  limitLeft(now: number): number | null {
+    if (this.jariLimit <= 0 || this.phase !== "running") return null;
+    if (this.retryAt !== null) return 0;
+    if (this.index === 0) return 1;
+    return Math.max(0, Math.min(1, 1 - (now - this.setFirstAt) / this.jariLimit));
+  }
   // 設定が「終了」なら 1 回でも間違えたら終わり。「続行」なら数えるだけで、正しく入力するまで同じ段に留まる
   private get strict() { return this.settings.missEnds; }
 
@@ -586,6 +597,7 @@ export class PatternEngine {
     this.chunkRows.clear();
     // jari を間違えて終わったあとは、同じ譜面をやり直す (設定を変えたとき・キャンセルしたときは新しい譜面)
     this.retryAt = null;
+    this.retryView = null;
     const retry = this.settings.kind === "jari" ? this.retryRows : null;
     this.retryRows = null;
     if (retry) { this.rows = retry; this.chunk = 1; this.chunkRows.set(1, retry); }
@@ -647,6 +659,8 @@ export class PatternEngine {
       if (this.settings.kind === "jari") {
         // jari の「続行」: 間違えたら失敗の表示を出し、少し間をあけてから、今の譜面を最初のノーツからやり直す
         this.retryAt = t + PATTERN_RETRY_MS;
+        const left = this.rows.slice(this.index);
+        this.retryView = { rows: prev ? [row, ...left] : left, fail: { kind, at: t, row, pressed, extra, prev } };
         this.index = 0;
         this.chunk += 1;
         this.chunkRows.set(this.chunk, this.rows);
@@ -730,6 +744,7 @@ export class PatternEngine {
       // 失敗の表示が終わった: 同じ譜面を出し直す
       if (now >= this.retryAt) {
         this.retryAt = null;
+        this.retryView = null;
         this.rowShownAt = now;
         this.onChange();
       }
