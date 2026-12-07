@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils";
 import { emphasize } from "@/lib/emphasize";
 import type { TFn, TextKey } from "@/lib/i18n";
 import {
-  CLASSIC_DIRS, CLASSIC_IDS, PATTERN_ADJACENT_COUNTS, PATTERN_CHORD_SIZES, PATTERN_KINDS, PATTERN_SIGHT_COUNTS,
+  CLASSIC_DIRS, CLASSIC_IDS, PATTERN_ADJACENT_COUNTS, PATTERN_JARI_COUNTS, patternIsSets, patternSetSize, PATTERN_CHORD_SIZES, PATTERN_KINDS, PATTERN_SIGHT_COUNTS,
   PATTERN_CHORD_GAPS, PATTERN_PITCHES, PATTERN_TRILL_KEYS, PATTERN_TRILL_REPEATS, PATTERN_SIGHT_SETS, PATTERN_STREAM_COUNTS, PATTERN_VISIBLES, classicHasDir, patternGoal, trillPairs,
   type ClassicDir, type ClassicId, type PatternEngine, type PatternKind, type PatternMissKind, type PatternSettings,
 } from "@/lib/pattern";
@@ -36,7 +36,7 @@ interface PatternModeProps {
 }
 
 const KIND_LABELS: Record<PatternKind, TextKey> = {
-  sight: "patKindSight", scratch: "patKindScratch", chord: "patKindChord", classic: "patKindClassic", trill: "patKindTrill",
+  sight: "patKindSight", jari: "patKindJari", scratch: "patKindScratch", chord: "patKindChord", classic: "patKindClassic", trill: "patKindTrill",
 };
 const CLASSIC_LABELS: Record<ClassicId, TextKey> = {
   stairs: "patStairs", double: "patDouble", spiral: "patSpiral", white: "patWhite", black: "patBlack",
@@ -70,13 +70,15 @@ export default function PatternMode({
 
   const { phase, armed, result } = engine;
   const locked = phase === "countdown" || phase === "running";
-  const stream = settings.kind !== "sight";
+  // 段を途切れずに出す種類か (低速とジャリは、ノーツをまとめて出して回数で数える)
+  const stream = !patternIsSets(settings);
+  const setSize = patternSetSize(settings);
   // 入力する量 (認識は譜面の回数、ほかは段数)。0 は無限
   const goalCount = patternGoal(settings);
   const infinite = goalCount === 0;
   // 進捗に出す数。認識を 1 回だけやるときは、回数 (0 か 1) ではなくノーツの数で見せる
   const singleSet = !stream && goalCount === 1;
-  const total = singleSet ? settings.sightCount : goalCount;
+  const total = singleSet ? setSize : goalCount;
   const shown = phase === "ready" ? 0 : singleSet ? engine.index : engine.count;
   const set = (patch: Partial<PatternSettings>) => onSettingsChange({ ...settings, ...patch });
   // 同時押しが出る設定か (同時の猶予の行を出すかどうか)
@@ -144,10 +146,11 @@ export default function PatternMode({
   const classicName = t(CLASSIC_LABELS[settings.classic])
     + (settings.classic === "adjrand" ? settings.adjacentCount : "")
     + (classicHasDir(settings.classic) ? "・" + t(DIR_LABELS[settings.classicDir]) : "");
-  const goal = settings.kind === "sight"
-    ? (singleSet ? t("patGoalSight", { n: settings.sightCount })
-      : infinite ? t("patGoalSightInf", { amount })
-      : t("patGoalSightSets", { n: settings.sightCount, amount }))
+  const goal = !stream
+    ? (singleSet ? t("patGoalSight", { n: setSize })
+      // 低速の無限は区切らずに出し続ける。ジャリは無限でも 1 回分ずつ出す
+      : infinite && settings.kind === "sight" ? t("patGoalSightInf", { amount })
+      : t("patGoalSightSets", { n: setSize, amount }))
     : settings.kind === "scratch"
     ? t("patGoalScratch", { keys: side === "1P" ? "1-3" : "5-7", amount })
     : settings.kind === "chord"
@@ -159,7 +162,7 @@ export default function PatternMode({
   // 結果の詳細 (最大 3 行)。認識の練習は「出てから押すまで」、ほかは「1 段あたり」を主に見る
   const details: [string, string][] = [];
   if (result) {
-    if (settings.kind === "sight") {
+    if (!stream) {
       details.push([t("patFirst"), fmt(result.firstMs)], [t("patTotal"), fmt(result.totalMs)]);
     } else {
       details.push([t("patPerRow"), fmt(result.avgRowMs)]);
@@ -168,7 +171,7 @@ export default function PatternMode({
     if (engine.fail) details.push([t("patMiss"), t(MISS_LABELS[engine.fail.kind])]);
     else if (!strict) details.push([t("patMiss"), String(result.misses)]);
     // 詳細は 3 行まで
-    if (settings.kind !== "sight" && result.avgSkewMs !== null && details.length < 3) details.push([t("patSkew"), fmt(result.avgSkewMs)]);
+    if (stream && result.avgSkewMs !== null && details.length < 3) details.push([t("patSkew"), fmt(result.avgSkewMs)]);
   }
 
   return (
@@ -187,7 +190,10 @@ export default function PatternMode({
               onChange={(sightCount) => set({ sightCount })} className="w-[84px]"
             />
           ))}
-          {settings.kind === "sight" && row(t("patSets"),
+          {/* ジャリ: 1 回に出すノーツの数 */}
+          {settings.kind === "jari" && row(t("patNotes"),
+            smallSelect(settings.jariCount, PATTERN_JARI_COUNTS, n => String(n), jariCount => set({ jariCount })))}
+          {!stream && row(t("patSets"),
             smallSelect(settings.sightSets, PATTERN_SIGHT_SETS, countLabel, sightSets => set({ sightSets })))}
           {/* 同時に押す数の候補。選んだ数の中からランダムに出す (1 つは必ず残す)。7 つ並べるので、見出しと 2 行に分ける */}
           {settings.kind === "chord" && (
@@ -289,7 +295,7 @@ export default function PatternMode({
               <Label htmlFor="pattern-repeat-scr" className="text-xs cursor-pointer">{t("patChordRepeat")}</Label>
             </div>
           )}
-          {(settings.kind === "sight" || settings.kind === "chord") && (
+          {(!stream || settings.kind === "chord") && (
             <div className="h-6 flex items-center gap-2">
               <Checkbox
                 id="pattern-scr" checked={settings.includeScr} disabled={locked}

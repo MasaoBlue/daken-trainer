@@ -98,7 +98,8 @@ const ja = {
 
   // Pattern モード (お手本の譜面を順に入力する)
   patKind: "種類",
-  patKindSight: "認識",
+  patKindSight: "低速",
+  patKindJari: "ジャリ",
   patKindScratch: "皿絡み",
   patKindChord: "同時押し",
   patKindClassic: "定番の形",
@@ -319,7 +320,8 @@ const en: Record<TextKey, string> = {
   stoppedAt: "Stopped at {n}",
 
   patKind: "Type",
-  patKindSight: "Sight",
+  patKindSight: "Slow",
+  patKindJari: "Jari",
   patKindScratch: "Scratch mix",
   patKindChord: "Chords",
   patKindClassic: "Classic",

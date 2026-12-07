@@ -15,8 +15,13 @@
 // sight は、回数を決めたときは 1 回分 (sightCount 個) を入力し終えるとすぐ次の譜面を出す。
 // 無限のときは回で区切らず、sightCount 個が見えた状態でノーツを途切れずに出し続ける
 
-export type PatternKind = "sight" | "scratch" | "chord" | "classic" | "trill";
-export const PATTERN_KINDS: ReadonlyArray<PatternKind> = ["sight", "scratch", "chord", "classic", "trill"];
+// sight = 低速 (画面の表示名)。jari = ジャリ: sight と同じ単発のノーツを、決めた数ずつまとめて出す
+export type PatternKind = "sight" | "jari" | "scratch" | "chord" | "classic" | "trill";
+export const PATTERN_KINDS: ReadonlyArray<PatternKind> = ["sight", "jari", "scratch", "chord", "classic", "trill"];
+// ノーツをまとめて表示する種類か (回数で数える。ほかの種類は段数で数える)
+export const patternIsSets = (s: PatternSettings) => s.kind === "sight" || s.kind === "jari";
+// 1 回に出すノーツの数
+export const patternSetSize = (s: PatternSettings) => s.kind === "jari" ? s.jariCount : s.sightCount;
 
 // 定番の形。stairs〜adjacent は「階段」の仲間で、向き (上り / 下り / 連続) を選べる。
 // adjacent = 隣接同時階段 (隣り合う 2 つを階段のように)、adjrand = 隣接同時 (隣り合う同時押しを、位置を決めずに出す)
@@ -31,12 +36,13 @@ export const classicHasDir = (c: ClassicId) => c !== "cross" && c !== "c4756" &&
 export interface PatternSettings {
   kind: PatternKind;
   sightCount: number;    // sight: 1 回に出すノーツの数 (全部を一度に表示する)
-  sightSets: number;     // sight: 譜面を何回続けるか (0 = 無限)
-  streamCount: number;   // sight 以外: 入力する段の数 (0 = 無限)
-  visible: number;       // sight 以外: 一度に見せる段の数 (1〜7)
+  sightSets: number;     // sight / jari: 譜面を何回続けるか (0 = 無限)
+  jariCount: number;     // jari: 1 回に出すノーツの数 (3〜10)。入力し終えると、次の譜面をまとめて出す (無限でも同じ)
+  streamCount: number;   // sight・jari 以外: 入力する段の数 (0 = 無限)
+  visible: number;       // sight・jari 以外: 一度に見せる段の数 (1〜7)
   pitch: number;         // お手本の段と段の間隔 (px)。広いと見分けやすく、詰めると読みにくい
   chordGap: number;      // 同時押しで、最初の入力から最後の入力までに許す時間 (ms)。0 = 制限なし (押している間に入力すればよい)
-  includeScr: boolean;   // sight / chord: スクラッチを混ぜるか
+  includeScr: boolean;   // sight / jari / chord: スクラッチを混ぜるか
   chordRepeat: boolean;  // chord / scratch / trill (形の変わり目) / classic の adjacent・adjrand: 前の段と同じレーンが続く段を出すか (false = 続けて同じレーンを出さない)
   missEnds: boolean;     // 間違えたら終わるか (false = ミスを数えて続ける)
   chordSizes: number[];  // chord: 同時に押す数の候補 (1〜7 から 1 つ以上。この中からランダムに選ぶ。1 は単独のノーツ)
@@ -52,6 +58,7 @@ export interface PatternSettings {
 }
 
 export const PATTERN_SIGHT_COUNTS: ReadonlyArray<number> = [5, 7];
+export const PATTERN_JARI_COUNTS: ReadonlyArray<number> = [3, 4, 5, 6, 7, 8, 9, 10];
 // 0 は無限
 export const PATTERN_SIGHT_SETS: ReadonlyArray<number> = [1, 3, 5, 10, 0];
 export const PATTERN_STREAM_COUNTS: ReadonlyArray<number> = [10, 20, 30, 50, 0];
@@ -68,7 +75,7 @@ export const PATTERN_TRILL_REPEATS: ReadonlyArray<number> = [1, 2, 3, 4, 6, 8, 1
 export const PATTERN_TRILL_MAX_KEYS = 7;
 
 export const PATTERN_DEFAULTS: PatternSettings = {
-  kind: "sight", sightCount: 7, sightSets: 0, streamCount: 20, visible: 3, pitch: 20, chordGap: 0, chordRepeat: true, missEnds: true, includeScr: false, chordSizes: [2],
+  kind: "sight", sightCount: 7, sightSets: 0, jariCount: 7, streamCount: 20, visible: 3, pitch: 20, chordGap: 0, chordRepeat: true, missEnds: true, includeScr: false, chordSizes: [2],
   classic: "stairs", classicDir: "up", adjacentCount: 2,
   trillA: [1], trillB: [1], trillRepeat: 4, trillAdjacent: true,
 };
@@ -107,6 +114,7 @@ export function normalizePatternSettings(raw: Partial<PatternSettings> | undefin
     kind: pick(raw?.kind, PATTERN_KINDS, d.kind),
     sightCount: pick(raw?.sightCount, PATTERN_SIGHT_COUNTS, d.sightCount),
     sightSets: pick(raw?.sightSets, PATTERN_SIGHT_SETS, d.sightSets),
+    jariCount: pick(raw?.jariCount, PATTERN_JARI_COUNTS, d.jariCount),
     streamCount: pick(raw?.streamCount, PATTERN_STREAM_COUNTS, d.streamCount),
     visible: pick(raw?.visible, PATTERN_VISIBLES, d.visible),
     pitch: pick(raw?.pitch, PATTERN_PITCHES, d.pitch),
@@ -130,7 +138,7 @@ export function normalizePatternSettings(raw: Partial<PatternSettings> | undefin
 export type PatternRow = string[];
 
 // 一度に表示する段の数の上限
-export const PATTERN_MAX_ROWS = 7;
+export const PATTERN_MAX_ROWS = 10;
 
 // ---- 時間の決まり -----------------------------------------------------------
 
@@ -232,7 +240,7 @@ export function makeRowSource(s: PatternSettings, side: "1P" | "2P", rand: () =>
   };
   const toRow = (keys: ReadonlyArray<number>) => keys.map(n => `KEY${n}`);
 
-  if (s.kind === "sight") {
+  if (patternIsSets(s)) {
     const lanes = s.includeScr ? ["SCR", ...KEYS] : KEYS;
     return distinct(() => [pickOne(lanes, rand)]);
   }
@@ -359,14 +367,14 @@ export function makeRowSource(s: PatternSettings, side: "1P" | "2P", rand: () =>
 // 段をまとめて作る (画面ショット用の確認などで使う)
 export function generatePattern(s: PatternSettings, side: "1P" | "2P", rand: () => number = Math.random): PatternRow[] {
   const next = makeRowSource(s, side, rand);
-  const n = s.kind === "sight" ? s.sightCount : s.streamCount || 20;
+  const n = patternIsSets(s) ? patternSetSize(s) : s.streamCount || 20;
   return Array.from({ length: n }, () => next());
 }
 
 // 入力する量: sight は譜面の回数、ほかは段数。0 は無限 (間違えるまで続く)
-export const patternGoal = (s: PatternSettings) => s.kind === "sight" ? s.sightSets : s.streamCount;
+export const patternGoal = (s: PatternSettings) => patternIsSets(s) ? s.sightSets : s.streamCount;
 export const patternVisible = (s: PatternSettings) =>
-  s.kind === "sight" ? Math.min(PATTERN_MAX_ROWS, s.sightCount) : s.visible;
+  patternIsSets(s) ? Math.min(PATTERN_MAX_ROWS, patternSetSize(s)) : s.visible;
 
 // ---- 進行 -------------------------------------------------------------------
 
@@ -474,9 +482,8 @@ export class PatternEngine {
     if (this.phase === "countdown" || this.phase === "running") this.reset();
   }
 
-  private get sight() { return this.settings.kind === "sight"; }
-  // 譜面を 1 回分ずつ出すか (回数を決めた sight だけ)。それ以外は段を途切れずに出す
-  private get chunked() { return this.sight && !this.infinite; }
+  // 譜面を 1 回分ずつ出すか (jari はいつも、sight は回数を決めたときだけ)。それ以外は段を途切れずに出す
+  private get chunked() { return this.settings.kind === "jari" || (this.settings.kind === "sight" && !this.infinite); }
   // 目標の量 (sight は譜面の回数、ほかは段数)。0 は無限
   get goal() { return patternGoal(this.settings); }
   get infinite() { return this.goal === 0; }
@@ -528,9 +535,9 @@ export class PatternEngine {
   // 設定が「終了」なら 1 回でも間違えたら終わり。「続行」なら数えるだけで、正しく入力するまで同じ段に留まる
   private get strict() { return this.settings.missEnds; }
 
-  // 回数を決めた sight: 次の 1 回分を作る
+  // 1 回分ずつ出すとき: 次の 1 回分を作る
   private newSet() {
-    this.rows = Array.from({ length: this.settings.sightCount }, () => this.next());
+    this.rows = Array.from({ length: patternSetSize(this.settings) }, () => this.next());
     this.index = 0;
   }
 
@@ -645,7 +652,7 @@ export class PatternEngine {
       if (this.index >= this.rows.length) {
         // 1 回分を入力し終えた。決めた回数に届いたら終わり、届いていなければすぐ次の譜面を出す
         this.sets += 1;
-        if (this.sets >= this.goal) { this.finish(t, false); return; }
+        if (!this.infinite && this.sets >= this.goal) { this.finish(t, false); return; }
         this.newSet();
       }
     } else {
