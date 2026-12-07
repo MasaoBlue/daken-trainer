@@ -14,12 +14,17 @@ import {
   type PatternEngine,
 } from "./pattern";
 
-// ノーツの厚み (px)。段の間隔は設定 (PatternSettings.pitch) で選ぶ
+// ノーツの厚み (px)。段の間隔は設定 (PatternSettings.pitch) で選ぶ。
+// 間隔が狭いときは、上下の段のノーツが重ならないよう薄くする
 const NOTE_H = 8;
+const noteH = (pitch: number) => Math.max(2, Math.min(NOTE_H, pitch - 1));
 const BOTTOM_PAD = 6;
-// お手本の欄の高さ。表示する段数 × 段の間隔で決まる (案内の文字が入る高さは下回らない)
+// お手本の欄の高さ。表示する段数 × 段の間隔で決まる (案内の文字が入る高さは下回らない)。
+// 入力履歴の欄が無くならないよう、上限を設ける (超える分の段は、欄の上にはみ出して見えない)
 const MIN_BAND_H = 28;
-export const patternBandH = (eng: PatternEngine) => Math.max(MIN_BAND_H, eng.visible * eng.settings.pitch + BOTTOM_PAD + 6);
+const MAX_BAND_H = 420;
+export const patternBandH = (eng: PatternEngine) =>
+  Math.min(MAX_BAND_H, Math.max(MIN_BAND_H, eng.visible * eng.settings.pitch + BOTTOM_PAD + 6));
 
 // 段の下りる動きの状態 (エンジンごと)。offset は「あと何段ぶん下りるか」で、入力のたびに 1 足し、毎フレーム減らす。
 // 下りきる前に次の段を入力しても、残りに足すだけなので位置が飛ばない
@@ -58,7 +63,8 @@ export function drawPatternGuide(
     const l = laneX.get(laneId);
     if (!l) return null;
     const pad = Math.max(2, Math.floor(l.w * 0.06));
-    return { x: l.x + pad, y: yBottom - NOTE_H, w: l.w - pad * 2, h: NOTE_H, color: l.color, laneX: l.x, laneW: l.w };
+    const h = noteH(pitch);
+    return { x: l.x + pad, y: yBottom - h, w: l.w - pad * 2, h, color: l.color, laneX: l.x, laneW: l.w };
   };
   const baseY = H - BOTTOM_PAD;
 

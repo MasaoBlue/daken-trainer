@@ -47,7 +47,8 @@ export const PATTERN_SIGHT_SETS: ReadonlyArray<number> = [1, 3, 5, 10, 0];
 export const PATTERN_STREAM_COUNTS: ReadonlyArray<number> = [10, 20, 30, 50, 0];
 export const PATTERN_ADJACENT_COUNTS: ReadonlyArray<number> = [2, 3, 4, 5, 6];
 export const PATTERN_VISIBLES: ReadonlyArray<number> = [1, 2, 3, 4, 5, 6, 7];
-export const PATTERN_PITCHES: ReadonlyArray<number> = [12, 16, 20, 28, 36];
+// 5〜100px を 5 刻み
+export const PATTERN_PITCHES: ReadonlyArray<number> = Array.from({ length: 20 }, (_, i) => (i + 1) * 5);
 // 0 は制限なし
 export const PATTERN_CHORD_GAPS: ReadonlyArray<number> = [50, 100, 200, 500, 0];
 export const PATTERN_CHORD_SIZES: ReadonlyArray<number> = [1, 2, 3, 4, 5, 6, 7];
