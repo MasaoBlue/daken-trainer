@@ -40,7 +40,7 @@ const KIND_LABELS: Record<PatternKind, TextKey> = {
 };
 const CLASSIC_LABELS: Record<ClassicId, TextKey> = {
   stairs: "patStairs", double: "patDouble", spiral: "patSpiral", white: "patWhite", black: "patBlack",
-  adjacent: "patAdjacent", cross: "patCross", c4756: "pat4756",
+  adjacent: "patAdjacent", adjrand: "patAdjRand", cross: "patCross", c4756: "pat4756",
 };
 const DIR_LABELS: Record<ClassicDir, TextKey> = { up: "patDirUp", down: "patDirDown", mixed: "patDirMixed" };
 const MISS_LABELS: Record<PatternMissKind, TextKey> = { extra: "patMissExtra", short: "patMissShort", wrong: "patMissWrong" };
@@ -81,7 +81,7 @@ export default function PatternMode({
   const set = (patch: Partial<PatternSettings>) => onSettingsChange({ ...settings, ...patch });
   // 同時押しが出る設定か (同時の猶予の行を出すかどうか)
   const hasChord = settings.kind === "scratch" || settings.kind === "chord"
-    || (settings.kind === "classic" && ["double", "spiral", "adjacent", "c4756"].includes(settings.classic));
+    || (settings.kind === "classic" && ["double", "spiral", "adjacent", "adjrand", "c4756"].includes(settings.classic));
 
   const row = (label: string, control: ReactNode) => (
     <div className="h-6 flex items-center justify-between gap-2">
@@ -109,7 +109,7 @@ export default function PatternMode({
   const amount = infinite ? t(strict ? "patAmountInf" : "patAmountForever") : t(stream ? "patAmountRows" : "patAmountSets", { n: goalCount });
   // 定番の形の呼び名: 形 + (隣接同時は同時に押す数) + 向き
   const classicName = t(CLASSIC_LABELS[settings.classic])
-    + (settings.classic === "adjacent" ? settings.adjacentCount : "")
+    + (settings.classic === "adjrand" ? settings.adjacentCount : "")
     + (classicHasDir(settings.classic) ? "・" + t(DIR_LABELS[settings.classicDir]) : "");
   const goal = settings.kind === "sight"
     ? (singleSet ? t("patGoalSight", { n: settings.sightCount })
@@ -207,23 +207,17 @@ export default function PatternMode({
               onChange={(classicDir) => set({ classicDir })} className="w-[108px]"
             />
           ))}
-          {/* 隣接同時: 同時に押す数と、前の段と同じレーンが続く段を出すか (同時押し・皿絡みと同じ設定)。
-              行を増やすと欄の高さに収まらないので、1 行にまとめる */}
-          {settings.kind === "classic" && settings.classic === "adjacent" && (
-            <div className="h-6 flex items-center justify-between gap-1">
-              <div className="flex items-center gap-1 min-w-0">
-                <span className="text-xs text-muted-foreground shrink-0">{t("patAdjCount")}</span>
-                <span title={t("patAdjCount")}>
-                  {smallSelect(settings.adjacentCount, PATTERN_ADJACENT_COUNTS, n => String(n), adjacentCount => set({ adjacentCount }), "w-[38px] px-1.5 gap-0.5")}
-                </span>
-              </div>
-              <div className="flex items-center gap-1 shrink-0" title={t("patChordRepeatHint")}>
-                <Checkbox
-                  id="pattern-repeat-adj" checked={settings.chordRepeat} disabled={locked}
-                  onCheckedChange={(c) => set({ chordRepeat: !!c })}
-                />
-                <Label htmlFor="pattern-repeat-adj" className="text-xs cursor-pointer">{t("patAdjRepeat")}</Label>
-              </div>
+          {/* 隣接同時: 同時に押す数 */}
+          {settings.kind === "classic" && settings.classic === "adjrand" && row(t("patAdjCount"),
+            smallSelect(settings.adjacentCount, PATTERN_ADJACENT_COUNTS, n => String(n), adjacentCount => set({ adjacentCount })))}
+          {/* 隣接同時階段・隣接同時: 前の段と同じレーンが続く段を出すか (同時押し・皿絡みと同じ設定) */}
+          {settings.kind === "classic" && (settings.classic === "adjacent" || settings.classic === "adjrand") && (
+            <div className="h-6 flex items-center gap-2" title={t("patChordRepeatHint")}>
+              <Checkbox
+                id="pattern-repeat-adj" checked={settings.chordRepeat} disabled={locked}
+                onCheckedChange={(c) => set({ chordRepeat: !!c })}
+              />
+              <Label htmlFor="pattern-repeat-adj" className="text-xs cursor-pointer">{t("patChordRepeat")}</Label>
             </div>
           )}
           {/* 皿絡み: 前の段と同じレーンが続く段を出すか (同時押しと同じ設定) */}

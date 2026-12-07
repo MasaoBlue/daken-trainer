@@ -18,13 +18,14 @@
 export type PatternKind = "sight" | "scratch" | "chord" | "classic";
 export const PATTERN_KINDS: ReadonlyArray<PatternKind> = ["sight", "scratch", "chord", "classic"];
 
-// 定番の形。stairs〜adjacent は「階段」の仲間で、向き (上り / 下り / 連続) を選べる
-export type ClassicId = "stairs" | "double" | "spiral" | "white" | "black" | "adjacent" | "cross" | "c4756";
-export const CLASSIC_IDS: ReadonlyArray<ClassicId> = ["stairs", "double", "spiral", "white", "black", "adjacent", "cross", "c4756"];
+// 定番の形。stairs〜adjacent は「階段」の仲間で、向き (上り / 下り / 連続) を選べる。
+// adjacent = 隣接同時階段 (隣り合う 2 つを階段のように)、adjrand = 隣接同時 (隣り合う同時押しを、位置を決めずに出す)
+export type ClassicId = "stairs" | "double" | "spiral" | "white" | "black" | "adjacent" | "adjrand" | "cross" | "c4756";
+export const CLASSIC_IDS: ReadonlyArray<ClassicId> = ["stairs", "double", "spiral", "white", "black", "adjacent", "adjrand", "cross", "c4756"];
 // 向き: up = 左から右へ繰り返す / down = 右から左へ繰り返す / mixed = 上り下りを不規則に折り返しながら続ける
 export type ClassicDir = "up" | "down" | "mixed";
 export const CLASSIC_DIRS: ReadonlyArray<ClassicDir> = ["up", "down", "mixed"];
-export const classicHasDir = (c: ClassicId) => c !== "cross" && c !== "c4756";
+export const classicHasDir = (c: ClassicId) => c !== "cross" && c !== "c4756" && c !== "adjrand";
 
 // Pattern モードの設定 (App が保持し、config.json に保存する)
 export interface PatternSettings {
@@ -36,12 +37,12 @@ export interface PatternSettings {
   pitch: number;         // お手本の段と段の間隔 (px)。広いと見分けやすく、詰めると読みにくい
   chordGap: number;      // 同時押しで、最初の入力から最後の入力までに許す時間 (ms)。0 = 制限なし (押している間に入力すればよい)
   includeScr: boolean;   // sight / chord: スクラッチを混ぜるか
-  chordRepeat: boolean;  // chord / scratch / classic の adjacent: 前の段と同じレーンが続く段を出すか (false = 続けて同じレーンを出さない)
+  chordRepeat: boolean;  // chord / scratch / classic の adjacent・adjrand: 前の段と同じレーンが続く段を出すか (false = 続けて同じレーンを出さない)
   missEnds: boolean;     // 間違えたら終わるか (false = ミスを数えて続ける)
   chordSizes: number[];  // chord: 同時に押す数の候補 (1〜7 から 1 つ以上。この中からランダムに選ぶ。1 は単独のノーツ)
   classic: ClassicId;    // classic: 形
   classicDir: ClassicDir; // classic: 向き (階段の仲間だけ)
-  adjacentCount: number; // classic の adjacent: 同時に押す数 (1〜7)
+  adjacentCount: number; // classic の adjrand: 同時に押す数 (1〜7)
 }
 
 export const PATTERN_SIGHT_COUNTS: ReadonlyArray<number> = [5, 7];
@@ -157,16 +158,14 @@ function classicSteps(s: PatternSettings): number[][] {
     // 単色階段: 白鍵だけ / 黒鍵だけを階段に見立てる
     case "white": return [[1], [3], [5], [7]];
     case "black": return [[2], [4], [6]];
-    // 隣接同時: 隣り合う adjacentCount 個の同時押しを、隣へずらしていく
+    // 隣接同時階段: 隣り合う 2 つの同時押しを、隣へずらしていく
     case "adjacent": {
-      const n = s.adjacentCount;
+      const n = ADJACENT_STAIRS_COUNT;
       const win = (a: number) => Array.from({ length: n }, (_, j) => a + j);
       if (s.chordRepeat) return Array.from({ length: 8 - n }, (_, i) => win(i + 1));
       // 同じレーンを続けない設定: 1 つずつではなく、同時に押す数のぶんだけずらして重ならないようにする
       const starts: number[] = [];
       for (let a = 1; a <= 8 - n; a += n) starts.push(a);
-      // 4 つ以上は重ならない並びが無いので、重なりが一番少ない両端の 2 段にする (7 つは 1 段しか無い)
-      if (starts.length < 2) return 8 - n > 1 ? [win(1), win(8 - n)] : [win(1)];
       // 右端に寄せた並びも重ならずにつなげられるなら、続けて出す (2 つ: 12 34 56 → 23 45 67)。
       // こうすると右端のレーンも使える
       const off = 8 - n - starts[starts.length - 1];
@@ -176,6 +175,9 @@ function classicSteps(s: PatternSettings): number[][] {
     default: return [];
   }
 }
+
+// 隣接同時階段で同時に押す数
+const ADJACENT_STAIRS_COUNT = 2;
 
 // 決まった並びを繰り返す形。最後まで行ったら最初に戻る
 const CLASSIC_FIXED: Partial<Record<ClassicId, ReadonlyArray<number[]>>> = {
@@ -235,6 +237,24 @@ export function makeRowSource(s: PatternSettings, side: "1P" | "2P", rand: () =>
       if (keys.length < n) keys.push(...pickSome(KEYS.filter(k => !keys.includes(k)), n - keys.length, rand));
       const scr = s.includeScr && rand() < 0.3 && (s.chordRepeat || !last.includes("SCR"));
       return scr ? ["SCR", ...keys] : keys;
+    });
+  }
+  if (s.classic === "adjrand") {
+    // 隣接同時: 隣り合う adjacentCount 個の同時押しを、位置を決めずに出す
+    const n = s.adjacentCount;
+    const wins = Array.from({ length: 8 - n }, (_, i) => toRow(Array.from({ length: n }, (_, j) => i + 1 + j)));
+    return distinct(() => {
+      const before = prev;
+      if (before === null) return pickOne(wins, rand);
+      // 直前と同じ位置は出さない (7 つは位置が 1 つしか無いので、同じ段が続く)
+      const others = wins.filter(w => !sameRow(w, before));
+      if (others.length === 0) return wins[0];
+      if (s.chordRepeat) return pickOne(others, rand);
+      // 同じレーンを続けない設定: 前の段との重なりが一番少ない位置から選ぶ。
+      // 4 つ以上は必ずどこかが重なるので、そのときは重なりの少ない位置になる
+      const overlap = (w: PatternRow) => w.filter(l => before.includes(l)).length;
+      const least = Math.min(...others.map(overlap));
+      return pickOne(others.filter(w => overlap(w) === least), rand);
     });
   }
   const fixed = CLASSIC_FIXED[s.classic];
