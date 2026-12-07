@@ -118,7 +118,7 @@ const EXTRA_AFTER_MS = 80;
 export const PATTERN_FREEZE_DELAY_MS = 50;
 
 // 演出の長さ (描画側が使う)
-export const PATTERN_DROP_MS = 90;   // 上の段が 1 段下りてくる時間
+export const PATTERN_DROP_MS = 110;  // 上の段が 1 段下りてくる時間 (ほぼ下りきるまで。減速しながら止まる)
 export const PATTERN_HIT_FX_MS = 220; // 入力できた段の光
 export const PATTERN_MISS_FX_MS = 320; // 間違えたレーンの赤
 
@@ -367,6 +367,8 @@ export class PatternEngine {
 
   // ---- お手本をさかのぼるときの位置 ----
   // 位置 p は「p 段を入力し終えた状態」。間違えて終わったときは、その状態を最後の位置 (入力し終えた段の数 + 1) とする
+  // 今回の譜面で入力し終えた段の数 (描画側が、段の下りる動きを続けるために使う)
+  get rowsDone() { return this.log.length; }
   get maxRowPos() { return this.log.length + (this.fail ? 1 : 0); }
   // 時刻 T の時点の位置
   rowPosAt(T: number) {

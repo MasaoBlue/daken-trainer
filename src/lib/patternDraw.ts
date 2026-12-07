@@ -21,6 +21,10 @@ const BOTTOM_PAD = 6;
 const MIN_BAND_H = 28;
 export const patternBandH = (eng: PatternEngine) => Math.max(MIN_BAND_H, eng.visible * eng.settings.pitch + BOTTOM_PAD + 6);
 
+// 段の下りる動きの状態 (エンジンごと)。offset は「あと何段ぶん下りるか」で、入力のたびに 1 足し、毎フレーム減らす。
+// 下りきる前に次の段を入力しても、残りに足すだけなので位置が飛ばない
+const dropStates = new WeakMap<PatternEngine, { done: number; offset: number; at: number }>();
+
 const MISS_COLOR = "#f87171";  // 判定の FAILED / SLOW と同じ赤
 const CLEAR_COLOR = "#4ade80"; // 判定の CLEAR! と同じ緑 (押せたレーンの枠にも使う)
 
@@ -120,13 +124,23 @@ export function drawPatternGuide(
     ctx.fillText(eng.phase === "ready" ? prompt : "READY", width / 2, H / 2 + 4);
     ctx.textAlign = "left";
   } else {
-    // 上の段が下りてくる動き: 段が消えた直後は 1 段ぶん上から始めて、元の位置まで下ろす
+    // 上の段が下りてくる動き: 入力し終えた段の数だけ上から始めて、減速しながら元の位置まで下ろす。
+    // 残りを一定の割合で減らしていく (動き出しが速く、止まる手前でゆっくりになる)
     const hitAge = eng.hitFx ? now - eng.hitFx.at : Infinity;
-    const drop = hitAge < PATTERN_DROP_MS ? pitch * (1 - hitAge / PATTERN_DROP_MS) : 0;
+    let st = dropStates.get(eng);
+    if (!st || eng.rowsDone < st.done) { st = { done: eng.rowsDone, offset: 0, at: now }; dropStates.set(eng, st); }
+    st.offset += eng.rowsDone - st.done;
+    st.done = eng.rowsDone;
+    // PATTERN_DROP_MS で残りが 5% になる速さ
+    st.offset *= Math.exp(-Math.max(0, Math.min(50, now - st.at)) * 3 / PATTERN_DROP_MS);
+    if (st.offset < 0.02) st.offset = 0;
+    st.at = now;
+    const drop = st.offset * pitch;
     const visible = eng.visible;
     for (let j = Math.min(visible, eng.rows.length - eng.index) - 1; j >= 0; j--) {
       const row = eng.rows[eng.index + j];
-      const yBottom = baseY - j * pitch - drop;
+      // 位置は整数にそろえる (小数のままだと、ノーツの縁がにじんでちらつく)
+      const yBottom = Math.round(baseY - j * pitch - drop);
       // 次に入力する段 (一番下) だけを明るく、その上は少し暗くする
       const dim = j === 0 ? 1 : 0.6;
       for (const id of row) {
