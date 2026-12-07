@@ -43,9 +43,10 @@ export interface PatternSettings {
   classic: ClassicId;    // classic: 形
   classicDir: ClassicDir; // classic: 向き (階段の仲間だけ)
   adjacentCount: number; // classic の adjrand: 同時に押す数 (1〜7)
-  // trill: 2 つの組 (A と B) を交互に入力する。trillA / trillB はそれぞれの組の鍵盤の数 (1〜4。合わせて 7 まで)
-  trillA: number;
-  trillB: number;
+  // trill: 2 つの組 (A と B) を交互に入力する。trillA / trillB はそれぞれの組の鍵盤の数の候補
+  // (1〜4 から 1 つ以上。形ごとに、合わせて 7 以下になる組み合わせからランダムに選ぶ)
+  trillA: number[];
+  trillB: number[];
   trillRepeat: number;    // trill: 同じ形 (A → B) を何回繰り返してから、次の形に変えるか
   trillAdjacent: boolean; // trill: 使う鍵盤を隣り合うレーンだけにするか (12-3 や 13-2 は可、12-4 は不可)
 }
@@ -69,7 +70,7 @@ export const PATTERN_TRILL_MAX_KEYS = 7;
 export const PATTERN_DEFAULTS: PatternSettings = {
   kind: "sight", sightCount: 7, sightSets: 0, streamCount: 20, visible: 3, pitch: 20, chordGap: 0, chordRepeat: true, missEnds: true, includeScr: false, chordSizes: [2],
   classic: "stairs", classicDir: "up", adjacentCount: 2,
-  trillA: 1, trillB: 1, trillRepeat: 4, trillAdjacent: true,
+  trillA: [1], trillB: [1], trillRepeat: 4, trillAdjacent: true,
 };
 
 // 同時に押す数の候補を、使える値 (1〜7 の重複なし・昇順・1 つ以上) に直す。
@@ -83,13 +84,25 @@ function normalizeChordSizes(raw: Partial<PatternSettings> | undefined): number[
   return [...PATTERN_DEFAULTS.chordSizes];
 }
 
+// トリルの鍵盤の数の候補を、使える値 (1〜4 の重複なし・昇順・1 つ以上) に直す。数 1 つで持つ前の形も読む
+function normalizeTrillSizes(raw: unknown, fallback: number[]): number[] {
+  const list = Array.isArray(raw) ? raw : typeof raw === "number" ? [raw] : [];
+  const sizes = PATTERN_TRILL_KEYS.filter(n => list.includes(n));
+  return sizes.length > 0 ? sizes : [...fallback];
+}
+
+// トリルで使える鍵盤の数の組み合わせ (A の数, B の数)。合わせて 7 を超えるもの (4-4) は除く
+export function trillPairs(a: ReadonlyArray<number>, b: ReadonlyArray<number>): [number, number][] {
+  return a.flatMap(x => b.filter(y => x + y <= PATTERN_TRILL_MAX_KEYS).map((y): [number, number] => [x, y]));
+}
+
 // 設定ファイルの値を、使える値に直す (項目が無い・範囲外のときは既定値)
 export function normalizePatternSettings(raw: Partial<PatternSettings> | undefined): PatternSettings {
   const d = PATTERN_DEFAULTS;
   const pick = <T,>(v: unknown, options: ReadonlyArray<T>, fallback: T): T =>
     options.includes(v as T) ? (v as T) : fallback;
-  const trillA = pick(raw?.trillA, PATTERN_TRILL_KEYS, d.trillA);
-  const trillB = pick(raw?.trillB, PATTERN_TRILL_KEYS, d.trillB);
+  const trillA = normalizeTrillSizes(raw?.trillA, d.trillA);
+  const trillB = normalizeTrillSizes(raw?.trillB, d.trillB);
   return {
     kind: pick(raw?.kind, PATTERN_KINDS, d.kind),
     sightCount: pick(raw?.sightCount, PATTERN_SIGHT_COUNTS, d.sightCount),
@@ -106,8 +119,8 @@ export function normalizePatternSettings(raw: Partial<PatternSettings> | undefin
     classicDir: pick(raw?.classicDir, CLASSIC_DIRS, d.classicDir),
     adjacentCount: pick(raw?.adjacentCount, PATTERN_ADJACENT_COUNTS, d.adjacentCount),
     trillA,
-    // 合わせて 7 を超える組み合わせ (4-4) は、B を減らして収める
-    trillB: Math.min(trillB, PATTERN_TRILL_MAX_KEYS - trillA),
+    // 使える組み合わせが無い (4 だけ - 4 だけ) ときは、B を 3 にして収める
+    trillB: trillPairs(trillA, trillB).length > 0 ? trillB : [3],
     trillRepeat: pick(raw?.trillRepeat, PATTERN_TRILL_REPEATS, d.trillRepeat),
     trillAdjacent: typeof raw?.trillAdjacent === "boolean" ? raw.trillAdjacent : d.trillAdjacent,
   };
@@ -258,9 +271,10 @@ export function makeRowSource(s: PatternSettings, side: "1P" | "2P", rand: () =>
   }
   if (s.kind === "trill") {
     // トリル: 2 つの組 (A と B) を交互に出す。trillRepeat 回 (A → B で 1 回) 繰り返したら、次の形に変える
-    const a = s.trillA, b = s.trillB, n = a + b;
+    const pairs = trillPairs(s.trillA, s.trillB);
     const inOrder = (keys: string[]) => KEYS.filter(k => keys.includes(k));
-    const makeShape = (): [PatternRow, PatternRow] => {
+    const makeShape = (a: number, b: number): [PatternRow, PatternRow] => {
+      const n = a + b;
       // 隣接: 隣り合う n レーンのかたまりから選ぶ (かたまりの中での分け方は自由)
       const start = Math.floor(rand() * (8 - n));
       const pool = s.trillAdjacent ? KEYS.slice(start, start + n) : pickSome(KEYS, n, rand);
@@ -272,17 +286,19 @@ export function makeRowSource(s: PatternSettings, side: "1P" | "2P", rand: () =>
     return () => {
       if (left === 0 || shape === null) {
         const before = shape;
-        let next = makeShape();
+        // 鍵盤の数は、選んだ候補の組み合わせから形ごとに決める (数を決めてから形を選ぶので、数の出方は偏らない)
+        const [a, b] = pairs.length > 0 ? pickOne(pairs, rand) : [1, 1];
+        let next = makeShape(a, b);
         // 前と同じ形 (A と B が入れ替わっただけのものも) と、前の形の最後の段と同じ段から始まる形は避ける
         const bad = (x: [PatternRow, PatternRow]) => before !== null && (
           (sameRow(x[0], before[0]) && sameRow(x[1], before[1])) || sameRow(x[0], before[1]));
-        for (let i = 0; i < 40 && bad(next); i++) next = makeShape();
+        for (let i = 0; i < 40 && bad(next); i++) next = makeShape(a, b);
         if (before !== null && !s.chordRepeat) {
           // 同じレーンを続けない設定: 形の変わり目で連打にならないよう、前の形の最後の段と
           // 重なる鍵盤が一番少ない形を選ぶ (いくつか作って比べる。鍵盤が多いと重なりは残る)
           const overlap = (x: [PatternRow, PatternRow]) => x[0].filter(l => before[1].includes(l)).length;
           for (let i = 0; i < 60 && overlap(next) > 0; i++) {
-            const other = makeShape();
+            const other = makeShape(a, b);
             if (!bad(other) && overlap(other) < overlap(next)) next = other;
           }
         }

@@ -12,7 +12,7 @@ import { emphasize } from "@/lib/emphasize";
 import type { TFn, TextKey } from "@/lib/i18n";
 import {
   CLASSIC_DIRS, CLASSIC_IDS, PATTERN_ADJACENT_COUNTS, PATTERN_CHORD_SIZES, PATTERN_KINDS, PATTERN_SIGHT_COUNTS,
-  PATTERN_CHORD_GAPS, PATTERN_PITCHES, PATTERN_TRILL_KEYS, PATTERN_TRILL_MAX_KEYS, PATTERN_TRILL_REPEATS, PATTERN_SIGHT_SETS, PATTERN_STREAM_COUNTS, PATTERN_VISIBLES, classicHasDir, patternGoal,
+  PATTERN_CHORD_GAPS, PATTERN_PITCHES, PATTERN_TRILL_KEYS, PATTERN_TRILL_REPEATS, PATTERN_SIGHT_SETS, PATTERN_STREAM_COUNTS, PATTERN_VISIBLES, classicHasDir, patternGoal, trillPairs,
   type ClassicDir, type ClassicId, type PatternEngine, type PatternKind, type PatternMissKind, type PatternSettings,
 } from "@/lib/pattern";
 
@@ -82,7 +82,7 @@ export default function PatternMode({
   // 同時押しが出る設定か (同時の猶予の行を出すかどうか)
   const hasChord = settings.kind === "scratch" || settings.kind === "chord"
     || (settings.kind === "classic" && ["double", "spiral", "adjacent", "adjrand", "c4756"].includes(settings.classic))
-    || (settings.kind === "trill" && (settings.trillA > 1 || settings.trillB > 1));
+    || (settings.kind === "trill" && [...settings.trillA, ...settings.trillB].some(n => n > 1));
 
   const row = (label: string, control: ReactNode) => (
     <div className="h-6 flex items-center justify-between gap-2">
@@ -105,16 +105,36 @@ export default function PatternMode({
     </Select>
   );
 
-  // トリルの組の鍵盤の数。相手の組と合わせて 7 を超える数 (4-4) は選べない
-  const trillSelect = (value: number, other: number, onChange: (n: number) => void) => (
-    <Select value={String(value)} disabled={locked} onValueChange={(v) => onChange(Number(v))}>
-      <SelectTrigger className="h-6 text-xs w-[40px] px-1.5 gap-0.5"><SelectValue /></SelectTrigger>
-      <SelectContent>
-        {PATTERN_TRILL_KEYS.map(n => (
-          <SelectItem key={n} value={String(n)} className="text-xs" disabled={n + other > PATTERN_TRILL_MAX_KEYS}>{n}</SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
+  // トリルの組の鍵盤の数の候補 (複数選べる)。選んだ数の中から、形ごとにランダムに決める。
+  // 候補が空になる操作と、相手の組と合わせて使える組み合わせが無くなる操作 (4 だけ - 4 だけ) はできない
+  const trillToggles = (sizes: number[], other: number[], onChange: (sizes: number[]) => void) => (
+    <div className="flex w-[84px] rounded-md border border-border overflow-hidden">
+      {PATTERN_TRILL_KEYS.map((n, i) => {
+        const on = sizes.includes(n);
+        const next = on ? sizes.filter(x => x !== n) : [...sizes, n].sort((a, b) => a - b);
+        const ok = next.length > 0 && trillPairs(next, other).length > 0;
+        return (
+          <button
+            key={n}
+            type="button"
+            aria-pressed={on}
+            disabled={locked || !ok}
+            onClick={() => onChange(next)}
+            className={cn(
+              "flex-1 min-w-0 h-6 text-xs transition-colors",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              (locked || (!ok && !on)) && "opacity-50 cursor-not-allowed",
+              i > 0 && "border-l border-border",
+              on
+                ? "bg-primary/20 text-primary-soft shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.55)]"
+                : "text-muted-foreground hover:bg-muted",
+            )}
+          >
+            {n}
+          </button>
+        );
+      })}
+    </div>
   );
 
   // 間違えたら終わる設定か (false = ミスを数えて続ける)
@@ -133,7 +153,7 @@ export default function PatternMode({
     : settings.kind === "chord"
     ? t("patGoalChord", { amount })
     : settings.kind === "trill"
-    ? t("patGoalTrill", { a: settings.trillA, b: settings.trillB, amount })
+    ? t("patGoalTrill", { a: settings.trillA.join("/"), b: settings.trillB.join("/"), amount })
     : t("patGoalClassic", { name: classicName, amount });
 
   // 結果の詳細 (最大 3 行)。認識の練習は「出てから押すまで」、ほかは「1 段あたり」を主に見る
@@ -158,9 +178,9 @@ export default function PatternMode({
         {/* 種類 */}
         {row(t("patKind"), smallSelect(settings.kind, PATTERN_KINDS, k => t(KIND_LABELS[k]), kind => set({ kind }), "w-[96px]"))}
 
-        {/* 種類ごとの設定。行数は種類で変わるので、一番多い種類 (同時押しと、定番の形の隣接同時 = 8 行) の高さで固定する。
+        {/* 種類ごとの設定。行数は種類で変わるので、一番多い種類 (トリル = 9 行) の高さで固定する。
             行が多いので、1 行の高さは 24px に詰める */}
-        <div className="h-[220px] flex flex-col gap-1">
+        <div className="h-[248px] flex flex-col gap-1">
           {settings.kind === "sight" && row(t("patNotes"), (
             <Segmented
               options={PATTERN_SIGHT_COUNTS} value={settings.sightCount} disabled={locked}
@@ -238,13 +258,8 @@ export default function PatternMode({
           {/* トリル: 同じ形を繰り返す回数、2 つの組の鍵盤の数、隣り合うレーンだけを使うか */}
           {settings.kind === "trill" && row(t("patTrillRepeat"),
             smallSelect(settings.trillRepeat, PATTERN_TRILL_REPEATS, n => t("patTrillRepeatN", { n }), trillRepeat => set({ trillRepeat })))}
-          {settings.kind === "trill" && row(t("patTrillKeys"), (
-            <div className="flex items-center gap-1">
-              {trillSelect(settings.trillA, settings.trillB, trillA => set({ trillA }))}
-              <span className="text-xs text-muted-foreground">-</span>
-              {trillSelect(settings.trillB, settings.trillA, trillB => set({ trillB }))}
-            </div>
-          ))}
+          {settings.kind === "trill" && row(t("patTrillKeysA"), trillToggles(settings.trillA, settings.trillB, trillA => set({ trillA })))}
+          {settings.kind === "trill" && row(t("patTrillKeysB"), trillToggles(settings.trillB, settings.trillA, trillB => set({ trillB })))}
           {/* 隣接と、形の変わり目で同じレーンが続くのを許すか。行を増やさないよう、1 行に並べる */}
           {settings.kind === "trill" && (
             <div className="h-6 flex items-center justify-between">
