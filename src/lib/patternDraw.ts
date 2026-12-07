@@ -7,11 +7,13 @@
 // 入力履歴をさかのぼっている間と、結果が出ている間は、その時刻に出ていたお手本を動きなしで出す。
 // 間違えて終わったあとの時刻では、間違えた段を一番下に出して「正解と実際」を示す:
 //   押せたレーン = ノーツ + 緑の枠 / 足りなかったレーン = ノーツ + 赤い枠 / その段に無いのに押したレーン = 赤い破線の枠
+//
+// 入力待ちの間は、今の設定で出る譜面の見本を薄いノーツで流し続ける (実際に出る譜面とは別に作ったもの)。
 
 import type { LaneDef } from "../types";
 import {
-  PATTERN_DROP_MS, PATTERN_HIT_FX_MS, PATTERN_MISS_FX_MS,
-  type PatternEngine,
+  PATTERN_DROP_MS, PATTERN_HIT_FX_MS, PATTERN_MISS_FX_MS, makeRowSource,
+  type PatternEngine, type PatternRow,
 } from "./pattern";
 
 // ノーツの厚み (px)。段の間隔は設定 (PatternSettings.pitch) で選ぶ。
@@ -29,6 +31,15 @@ export const patternBandH = (eng: PatternEngine) =>
 // 段の下りる動きの状態 (エンジンごと)。offset は「あと何段ぶん下りるか」で、入力のたびに 1 足し、毎フレーム減らす。
 // 下りきる前に次の段を入力しても、残りに足すだけなので位置が飛ばない
 const dropStates = new WeakMap<PatternEngine, { done: number; offset: number; at: number }>();
+
+// 入力待ちの間に流す見本の状態 (エンジンごと)。設定か 1P / 2P が変わったら作り直す。
+// rows[0] が一番下の段で、pos は rows[0] が入力の位置から何段ぶん下へ流れたか
+const previewStates = new WeakMap<PatternEngine, { key: string; next: () => PatternRow; rows: PatternRow[]; pos: number; at: number }>();
+// 見本の濃さ
+const PREVIEW_ALPHA = 0.3;
+// 見本が 1 段ぶん流れる時間。段の間隔に合わせて、流れる速さがおよそ 80px/秒になるようにする
+// (間隔が狭くても広くても見やすいよう、範囲を限る)
+const previewRowMs = (pitch: number) => Math.min(500, Math.max(120, pitch * 12.5));
 
 const MISS_COLOR = "#f87171";  // 判定の FAILED / SLOW と同じ赤
 const CLEAR_COLOR = "#4ade80"; // 判定の CLEAR! と同じ緑 (押せたレーンの枠にも使う)
@@ -122,10 +133,43 @@ export function drawPatternGuide(
   if (eng.missFx && missAge < PATTERN_MISS_FX_MS) tintLanes(eng.missFx.lanes, 0.45 * (1 - missAge / PATTERN_MISS_FX_MS));
 
   if (eng.phase === "ready" || eng.phase === "countdown") {
-    ctx.fillStyle = eng.phase === "ready" ? "#d4d4d8" : "#71717a";
+    const label = eng.phase === "ready" ? prompt : "READY";
     ctx.font = "bold 13px monospace";
+    if (eng.phase === "ready") {
+      // 入力待ち: 今の設定で出る譜面の見本を、薄いノーツで上から下へ流し続ける
+      const key = JSON.stringify(eng.settings) + eng.side;
+      let pv = previewStates.get(eng);
+      if (!pv || pv.key !== key) {
+        pv = { key, next: makeRowSource(eng.settings, eng.side), rows: [], pos: 0, at: now };
+        previewStates.set(eng, pv);
+      }
+      pv.pos += Math.max(0, Math.min(100, now - pv.at)) / previewRowMs(pitch);
+      pv.at = now;
+      // 入力の位置より下へ流れきった段は捨てる
+      while (pv.pos >= 1) { pv.rows.shift(); pv.pos -= 1; }
+      const need = Math.ceil(H / pitch) + 2;
+      while (pv.rows.length < need) pv.rows.push(pv.next());
+      ctx.save();
+      ctx.beginPath(); ctx.rect(0, 0, width, H - 2); ctx.clip();
+      ctx.globalAlpha = PREVIEW_ALPHA;
+      for (let j = 0; j < pv.rows.length; j++) {
+        const yBottom = Math.round(baseY - (j - pv.pos) * pitch);
+        for (const id of pv.rows[j]) {
+          const r = noteRect(id, yBottom);
+          if (!r) continue;
+          ctx.fillStyle = r.color;
+          ctx.fillRect(r.x, r.y, r.w, r.h);
+        }
+      }
+      ctx.restore();
+      // 案内の文字が見本に埋もれないよう、文字の後ろを暗くする
+      const tw = ctx.measureText(label).width;
+      ctx.fillStyle = "rgba(11, 11, 11, 0.8)";
+      ctx.fillRect(Math.round(width / 2 - tw / 2) - 8, Math.round(H / 2) - 10, Math.ceil(tw) + 16, 20);
+    }
+    ctx.fillStyle = eng.phase === "ready" ? "#d4d4d8" : "#71717a";
     ctx.textAlign = "center";
-    ctx.fillText(eng.phase === "ready" ? prompt : "READY", width / 2, H / 2 + 4);
+    ctx.fillText(label, width / 2, H / 2 + 4);
     ctx.textAlign = "left";
   } else {
     // 上の段が下りてくる動き: 入力し終えた段の数だけ上から始めて、減速しながら元の位置まで下ろす。
