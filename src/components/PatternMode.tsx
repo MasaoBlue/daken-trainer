@@ -209,6 +209,16 @@ export default function PatternMode({
           ))}
           {settings.kind === "classic" && settings.classic === "adjacent" && row(t("patAdjCount"),
             smallSelect(settings.adjacentCount, PATTERN_ADJACENT_COUNTS, n => String(n), adjacentCount => set({ adjacentCount })))}
+          {/* 皿絡み: 前の段と同じレーンが続く段を出すか (同時押しと同じ設定) */}
+          {settings.kind === "scratch" && (
+            <div className="h-6 flex items-center gap-2" title={t("patChordRepeatHint")}>
+              <Checkbox
+                id="pattern-repeat-scr" checked={settings.chordRepeat} disabled={locked}
+                onCheckedChange={(c) => set({ chordRepeat: !!c })}
+              />
+              <Label htmlFor="pattern-repeat-scr" className="text-xs cursor-pointer">{t("patChordRepeat")}</Label>
+            </div>
+          )}
           {(settings.kind === "sight" || settings.kind === "chord") && (
             <div className="h-6 flex items-center gap-2">
               <Checkbox

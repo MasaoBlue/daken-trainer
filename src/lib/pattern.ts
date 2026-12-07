@@ -36,7 +36,7 @@ export interface PatternSettings {
   pitch: number;         // お手本の段と段の間隔 (px)。広いと見分けやすく、詰めると読みにくい
   chordGap: number;      // 同時押しで、最初の入力から最後の入力までに許す時間 (ms)。0 = 制限なし (押している間に入力すればよい)
   includeScr: boolean;   // sight / chord: スクラッチを混ぜるか
-  chordRepeat: boolean;  // chord: 前の段と同じレーンが続く段を出すか (false = 続けて同じレーンを出さない)
+  chordRepeat: boolean;  // chord / scratch: 前の段と同じレーンが続く段を出すか (false = 続けて同じレーンを出さない)
   missEnds: boolean;     // 間違えたら終わるか (false = ミスを数えて続ける)
   chordSizes: number[];  // chord: 同時に押す数の候補 (1〜7 から 1 つ以上。この中からランダムに選ぶ。1 は単独のノーツ)
   classic: ClassicId;    // classic: 形
@@ -204,7 +204,14 @@ export function makeRowSource(s: PatternSettings, side: "1P" | "2P", rand: () =>
       () => ["SCR", ...pickSome(near, 2, rand)],
       () => pickSome(near, 2, rand),
     ];
-    return distinct(() => pickOne(makers, rand)());
+    return distinct(() => {
+      let row = pickOne(makers, rand)();
+      // 同じレーンを続けない設定のときは、前の段と重ならない段が出るまで選び直す
+      // (1 段は多くて 3 レーンなので、空いているレーンは必ず残る)
+      const last: PatternRow = prev ?? [];
+      for (let i = 0; i < 60 && !s.chordRepeat && row.some(l => last.includes(l)); i++) row = pickOne(makers, rand)();
+      return row;
+    });
   }
   if (s.kind === "chord") {
     return distinct(() => {
