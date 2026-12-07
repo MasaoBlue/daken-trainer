@@ -43,7 +43,7 @@ const PREVIEW_ALPHA = 0.3;
 // (間隔が狭くても広くても見やすいよう、範囲を限る)
 const previewRowMs = (pitch: number) => Math.min(500, Math.max(120, pitch * 12.5));
 
-const START_BAR_COLOR = "#fbbf24"; // jari: 1 個目を入力するまでの残り時間のバー
+const START_BAR_COLOR = "#60a5fa"; // jari: 1 個目を入力するまでの猶予のバー (警告ではないので、青)
 const MISS_COLOR = "#f87171";  // 判定の FAILED / SLOW と同じ赤
 const CLEAR_COLOR = "#4ade80"; // 判定の CLEAR! と同じ緑 (押せたレーンの枠にも使う)
 
@@ -255,7 +255,7 @@ export function drawPatternGuide(
     ctx.fillRect(0, H - 2, width, 2);
   } else {
     // jari の制限時間: 線を太くして残り時間のバーにする (右から左へ減っていく)。
-    // 1 個目を入力するまでの時間は黄色、1 個目から最後までの時間は明るい灰色で、同じ位置に出す
+    // 1 個目を入力するまでの猶予は青、制限時間 (1 個目から最後まで) は明るい灰色で、同じ位置に出す
     ctx.fillStyle = "#3f3f46";
     ctx.fillRect(0, H - LIMIT_BAR_H, width, LIMIT_BAR_H);
     ctx.fillStyle = bar.kind === "start" ? START_BAR_COLOR : "#e4e4e7";

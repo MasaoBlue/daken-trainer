@@ -39,7 +39,9 @@ export interface PatternSettings {
   sightSets: number;     // sight / jari: 譜面を何回続けるか (0 = 無限)
   jariCount: number;     // jari: 1 回に出すノーツの数 (3〜10)。入力し終えると、次の譜面をまとめて出す (無限でも同じ)
   jariLimit: number;     // jari: 1 個目の入力から最後の入力までに許す時間 (ms)。0 = 制限なし
-  jariStartLimit: number; // jari: 譜面が出てから 1 個目を入力するまでに許す時間 (ms)。0 = 制限なし
+  // jari: 譜面が出てから 1 個目を入力するまでの猶予 (ms)。0 = 制限なし。
+  // 過ぎても間違いにはせず、そこから jariLimit の時間を数え始める (1 個目を入力したのと同じ扱い)
+  jariStartLimit: number;
   jariRetryMs: number;   // jari の「続行」: 間違えてから、同じ譜面を出し直すまでの時間 (ms)。この間は失敗の表示を出し、入力は受け付けない
   streamCount: number;   // sight・jari 以外: 入力する段の数 (0 = 無限)
   visible: number;       // sight・jari 以外: 一度に見せる段の数 (1〜7)
@@ -411,7 +413,7 @@ export interface PatternFx { lanes: string[]; at: number }
 
 // 間違いの種類: extra = 多い (その段に無いレーンも押した) / short = 足りない (同時押しがそろわなかった) /
 // wrong = 誤入力 (何も押していない状態で、その段に無いレーンを押した)
-// late = jari の制限時間 (1 個目を入力するまで / 1 個目から最後まで) を過ぎた
+// late = jari の制限時間を過ぎた
 export type PatternMissKind = "extra" | "short" | "wrong" | "late";
 
 // 間違えて終わったときの記録 (お手本の欄に「正解と実際」を出すために使う)
@@ -567,26 +569,33 @@ export class PatternEngine {
   }
   // jari の制限時間 (ms)。制限なし・jari 以外は 0
   private get jariLimit() { return this.settings.kind === "jari" ? this.settings.jariLimit : 0; }
-  // jari: 譜面が出てから 1 個目を入力するまでの制限時間 (ms)。制限なし・jari 以外は 0
+  // jari: 譜面が出てから 1 個目を入力するまでの猶予 (ms)。制限なし・jari 以外は 0
   private get jariStartLimit() { return this.settings.kind === "jari" ? this.settings.jariStartLimit : 0; }
+  // jari: 1 個目を入力していないとき、開始までの猶予が切れる時刻 (猶予が無ければ、切れない)
+  private get startDeadline() { return this.jariStartLimit > 0 ? this.rowShownAt + this.jariStartLimit : Infinity; }
+  // jari: 制限時間を数え始めた (数え始める) 時刻。1 個目を入力したときか、開始までの猶予が切れたときの早いほう
+  private get runStartAt() { return this.index === 0 ? this.startDeadline : this.setFirstAt; }
   // jari: 時刻 t の時点で、制限時間を過ぎているか (slack は、過ぎたと見なすまでの余裕)
   private lateAt(t: number, slack: number) {
-    if (this.index === 0) return this.jariStartLimit > 0 && t - this.rowShownAt > this.jariStartLimit + slack;
-    return this.jariLimit > 0 && t - this.setFirstAt > this.jariLimit + slack;
+    return this.jariLimit > 0 && t - this.runStartAt > this.jariLimit + slack;
   }
-  // jari の制限時間の残り。left は 1 = まるごと残っている、0 = 使い切った。
-  // kind は start = 1 個目を入力するまでの時間 / run = 1 個目から最後までの時間。
-  // 1 個目を入力するまでは start (その制限が無ければ、run を減らさずに出す)、入力したあとは run。
+  // jari の時間のバー。left は 1 = まるごと残っている、0 = 使い切った。
+  // kind は start = 1 個目を入力するまでの猶予 / run = 制限時間 (1 個目の入力から最後まで)。
+  // 1 個目を入力するまでは start が減り、入力するか start を使い切ると run が減り始める。
   // 失敗の表示を出している間は 0。出すものが無いとき・入力中でないときは null
   limitBar(now: number): { kind: "start" | "run"; left: number } | null {
     if (this.phase !== "running" || (this.jariLimit <= 0 && this.jariStartLimit <= 0)) return null;
     const frac = (used: number, limit: number) => Math.max(0, Math.min(1, 1 - used / limit));
     if (this.retryAt !== null) return { kind: "run", left: 0 };
-    if (this.index === 0) {
-      if (this.jariStartLimit > 0) return { kind: "start", left: frac(now - this.rowShownAt, this.jariStartLimit) };
-      return { kind: "run", left: 1 };
+    if (this.index === 0 && now < this.startDeadline) {
+      // まだ数え始めていない: 開始までの猶予があればその残り、無ければ制限時間をまるごと
+      return this.jariStartLimit > 0
+        ? { kind: "start", left: frac(now - this.rowShownAt, this.jariStartLimit) }
+        : { kind: "run", left: 1 };
     }
-    return this.jariLimit > 0 ? { kind: "run", left: frac(now - this.setFirstAt, this.jariLimit) } : null;
+    if (this.jariLimit > 0) return { kind: "run", left: frac(now - this.runStartAt, this.jariLimit) };
+    // 制限時間が無い: 猶予を使い切ったあとは空のまま、1 個目を入力したあとは出さない
+    return this.index === 0 ? { kind: "start", left: 0 } : null;
   }
   // 設定が「終了」なら 1 回でも間違えたら終わり。「続行」なら数えるだけで、正しく入力するまで同じ段に留まる
   private get strict() { return this.settings.missEnds; }
@@ -701,7 +710,7 @@ export class PatternEngine {
     if (this.phase !== "running") return;
     // 失敗の表示を出している間は、入力を受け付けない
     if (this.retryAt !== null) return;
-    // jari: 譜面が出てから 1 個目までの制限時間、1 個目から最後までの制限時間を過ぎていたら、時間切れ
+    // jari: 制限時間を過ぎていたら、時間切れ
     if (this.lateAt(t, 0)) { this.miss("late", t); return; }
 
     const row = this.rows[this.index];
@@ -721,7 +730,8 @@ export class PatternEngine {
 
     // この段を入力し終えた。譜面を出してから最初の段 (sight は各回の最初の段) は、認識の時間として分けて記録する
     const isFirst = this.index === 0;
-    if (isFirst) this.setFirstAt = this.rowFirstPressAt;
+    // jari の制限時間を数え始める時刻: 1 個目を入力した時刻。開始までの猶予を過ぎていたら、猶予が切れた時刻
+    if (isFirst) this.setFirstAt = Math.min(this.rowFirstPressAt, this.startDeadline);
     (isFirst ? this.firstTimes : this.rowTimes).push(t - this.rowShownAt);
     if (row.length > 1) this.skews.push(t - this.rowFirstPressAt);
     this.hitFx = { lanes: row, at: t };
@@ -767,7 +777,7 @@ export class PatternEngine {
         this.onChange();
       }
     } else if (this.phase === "running" && this.lateAt(now, LATE_SLACK_MS)) {
-      // jari: 押し始めないまま / 押し終えないまま、制限時間を過ぎた
+      // jari: 押し終えないまま、制限時間を過ぎた
       this.miss("late", now);
     } else if (this.phase === "running" && this.pressed.size > 0) {
       // 同時押しの残りが来ないまま、設定の時間を過ぎた / スクラッチの「押している扱い」が切れた = ばらけた

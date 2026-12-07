@@ -295,7 +295,8 @@ export default function PatternMode({
               <Label htmlFor="pattern-repeat-scr" className="text-xs cursor-pointer">{t("patChordRepeat")}</Label>
             </div>
           )}
-          {/* ジャリ: 譜面が出てから 1 個目を入力するまでに許す時間と、1 個目の入力から最後の入力までに許す時間 */}
+          {/* ジャリ: 譜面が出てから 1 個目を入力するまでの猶予 (過ぎると制限時間を数え始める) と、
+              1 個目の入力から最後の入力までに許す時間 */}
           {settings.kind === "jari" && (
             <div title={t("patJariStartLimitHint")}>
               {row(t("patJariStartLimit"),
