@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils";
 import { emphasize } from "@/lib/emphasize";
 import type { TFn, TextKey } from "@/lib/i18n";
 import {
-  CLASSIC_DIRS, CLASSIC_IDS, PATTERN_ADJACENT_COUNTS, PATTERN_JARI_COUNTS, PATTERN_JARI_LIMITS, PATTERN_JARI_RETRIES, patternIsSets, patternSetSize, PATTERN_CHORD_SIZES, PATTERN_KINDS, PATTERN_SIGHT_COUNTS,
+  CLASSIC_DIRS, CLASSIC_IDS, PATTERN_ADJACENT_COUNTS, PATTERN_JARI_COUNTS, PATTERN_JARI_LIMITS, PATTERN_JARI_RETRIES, PATTERN_JARI_START_LIMITS, patternIsSets, patternSetSize, PATTERN_CHORD_SIZES, PATTERN_KINDS, PATTERN_SIGHT_COUNTS,
   PATTERN_CHORD_GAPS, PATTERN_PITCHES, PATTERN_TRILL_KEYS, PATTERN_TRILL_REPEATS, PATTERN_SIGHT_SETS, PATTERN_STREAM_COUNTS, PATTERN_VISIBLES, classicHasDir, patternGoal, trillPairs,
   type ClassicDir, type ClassicId, type PatternEngine, type PatternKind, type PatternMissKind, type PatternSettings,
 } from "@/lib/pattern";
@@ -295,9 +295,19 @@ export default function PatternMode({
               <Label htmlFor="pattern-repeat-scr" className="text-xs cursor-pointer">{t("patChordRepeat")}</Label>
             </div>
           )}
-          {/* ジャリ: 1 個目の入力から最後の入力までに許す時間 */}
-          {settings.kind === "jari" && row(t("patJariLimit"),
-            smallSelect(settings.jariLimit, PATTERN_JARI_LIMITS, n => n === 0 ? t("patNoLimit") : `${n}ms`, jariLimit => set({ jariLimit }), "w-[88px]"))}
+          {/* ジャリ: 譜面が出てから 1 個目を入力するまでに許す時間と、1 個目の入力から最後の入力までに許す時間 */}
+          {settings.kind === "jari" && (
+            <div title={t("patJariStartLimitHint")}>
+              {row(t("patJariStartLimit"),
+                smallSelect(settings.jariStartLimit, PATTERN_JARI_START_LIMITS, n => n === 0 ? t("patNoLimit") : `${n}ms`, jariStartLimit => set({ jariStartLimit }), "w-[88px]"))}
+            </div>
+          )}
+          {settings.kind === "jari" && (
+            <div title={t("patJariLimitHint")}>
+              {row(t("patJariLimit"),
+                smallSelect(settings.jariLimit, PATTERN_JARI_LIMITS, n => n === 0 ? t("patNoLimit") : `${n}ms`, jariLimit => set({ jariLimit }), "w-[88px]"))}
+            </div>
+          )}
           {(!stream || settings.kind === "chord") && (
             <div className="h-6 flex items-center gap-2">
               <Checkbox
