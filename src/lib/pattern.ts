@@ -409,8 +409,10 @@ export interface PatternFail {
   prev: boolean;        // 入力し終えた直後の押しすぎ (row は直前の段)
 }
 
-// 入力し終えた段の記録 (あとでお手本をさかのぼるために使う)。set は sight の何回目の譜面か
-interface PatternLogEntry { row: PatternRow; at: number; set: number }
+// 入力し終えた段の記録 (あとでお手本をさかのぼるために使う)。set は 1 回分ずつ出すときの、何番目に出した譜面か
+// (jari のやり直しは、同じ譜面でも別の番号にする)
+// i はその譜面の中で何番目の段か
+interface PatternLogEntry { row: PatternRow; at: number; set: number; i: number }
 
 const avg = (xs: number[]) => xs.length > 0 ? xs.reduce((s, v) => s + v, 0) / xs.length : null;
 
@@ -438,6 +440,12 @@ export class PatternEngine {
   private log: PatternLogEntry[] = [];
   private lastRow: PatternRow | null = null;
   private lastRowDoneAt = -Infinity;
+  // 1 回分ずつ出すときの、今出している譜面の番号 (出し直すたびに増える)
+  private chunk = 0;
+  // 番号ごとの譜面 (さかのぼったときに、その時点で残っていたノーツを出すため)
+  private chunkRows = new Map<number, PatternRow[]>();
+  // jari を間違えて終わったときの譜面。次に始めるとき、新しい譜面ではなくこれをやり直す
+  private retryRows: PatternRow[] | null = null;
 
   private next: () => PatternRow = () => [];
   private rowShownAt = 0;
@@ -460,6 +468,7 @@ export class PatternEngine {
   }
 
   reset() {
+    this.retryRows = null;
     this.phase = "ready";
     this.armed = true;
     this.rows = [];
@@ -526,11 +535,13 @@ export class PatternEngine {
     let k = 0;
     while (k < this.log.length && this.log[k].at <= T) k++;
     if (k === this.log.length) return { rows: upcoming, fail: null };
-    // T より後に入力し終えた段 = T の時点ではまだ残っていた段。1 回分ずつ出す sight は、同じ回の譜面の分だけ
-    const set = this.log[k].set;
-    const past: PatternRow[] = [];
-    for (let i = k; i < this.log.length && (!this.chunked || this.log[i].set === set); i++) past.push(this.log[i].row);
-    return { rows: !this.chunked || set === this.sets ? [...past, ...upcoming] : past, fail: null };
+    // T より後に入力し終えた段 = T の時点ではまだ残っていた段。
+    // 1 回分ずつ出すときは、そのとき出ていた譜面の残り (やり直す前の回も、押せなかった分まで出す)
+    if (this.chunked) {
+      const entry = this.log[k];
+      return { rows: (this.chunkRows.get(entry.set) ?? []).slice(entry.i), fail: null };
+    }
+    return { rows: [...this.log.slice(k).map(e => e.row), ...upcoming], fail: null };
   }
   // 設定が「終了」なら 1 回でも間違えたら終わり。「続行」なら数えるだけで、正しく入力するまで同じ段に留まる
   private get strict() { return this.settings.missEnds; }
@@ -539,6 +550,8 @@ export class PatternEngine {
   private newSet() {
     this.rows = Array.from({ length: patternSetSize(this.settings) }, () => this.next());
     this.index = 0;
+    this.chunk += 1;
+    this.chunkRows.set(this.chunk, this.rows);
   }
 
   // 段を途切れずに出すとき: 表示に要る段まで作っておく (段数を決めているときは、その数まで)
@@ -553,7 +566,13 @@ export class PatternEngine {
     this.rows = [];
     this.index = 0;
     this.sets = 0;
-    if (this.chunked) this.newSet(); else this.fill();
+    this.chunk = 0;
+    this.chunkRows.clear();
+    // jari を間違えて終わったあとは、同じ譜面をやり直す (設定を変えたとき・キャンセルしたときは新しい譜面)
+    const retry = this.settings.kind === "jari" ? this.retryRows : null;
+    this.retryRows = null;
+    if (retry) { this.rows = retry; this.chunk = 1; this.chunkRows.set(1, retry); }
+    else if (this.chunked) this.newSet(); else this.fill();
     this.misses = 0;
     this.result = null;
     this.pressed.clear();
@@ -605,8 +624,18 @@ export class PatternEngine {
     if (this.strict) {
       this.failLanes = lanes;
       this.fail = { kind, at: t, row, pressed, extra, prev };
+      if (this.settings.kind === "jari") this.retryRows = this.rows;
       this.finish(t, true);
     } else {
+      if (this.settings.kind === "jari" && this.index > 0) {
+        // jari の「続行」: 間違えたら、今の譜面を最初のノーツからやり直す
+        this.index = 0;
+        this.chunk += 1;
+        this.chunkRows.set(this.chunk, this.rows);
+        this.rowShownAt = t;
+        this.lastRow = null;
+        this.scrGraceUntil = -Infinity;
+      }
       this.onChange();
     }
   }
@@ -641,7 +670,7 @@ export class PatternEngine {
     (isFirst ? this.firstTimes : this.rowTimes).push(t - this.rowShownAt);
     if (row.length > 1) this.skews.push(t - this.rowFirstPressAt);
     this.hitFx = { lanes: row, at: t };
-    this.log.push({ row, at: t, set: this.sets });
+    this.log.push({ row, at: t, set: this.chunk, i: this.index });
     this.lastRow = row;
     this.lastRowDoneAt = t;
     this.pressed.clear();
