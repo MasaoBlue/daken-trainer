@@ -206,10 +206,10 @@ export function makeRowSource(s: PatternSettings, side: "1P" | "2P", rand: () =>
     ];
     return distinct(() => {
       let row = pickOne(makers, rand)();
-      // 同じレーンを続けない設定のときは、前の段と重ならない段が出るまで選び直す
-      // (1 段は多くて 3 レーンなので、空いているレーンは必ず残る)
+      // 同じレーンを続けない設定のときは、前の段と鍵盤が重ならない段が出るまで選び直す。
+      // 皿は続いてよい (鍵盤は 1 段に多くて 2 つなので、空いている鍵盤は必ず残る)
       const last: PatternRow = prev ?? [];
-      for (let i = 0; i < 60 && !s.chordRepeat && row.some(l => last.includes(l)); i++) row = pickOne(makers, rand)();
+      for (let i = 0; i < 60 && !s.chordRepeat && row.some(l => l !== "SCR" && last.includes(l)); i++) row = pickOne(makers, rand)();
       return row;
     });
   }
