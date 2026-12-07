@@ -582,15 +582,16 @@ export class PatternEngine {
   // jari の時間のバー。left は 1 = まるごと残っている、0 = 使い切った。
   // kind は start = 1 個目を入力するまでの猶予 / run = 制限時間 (1 個目の入力から最後まで)。
   // 1 個目を入力するまでは start が減り、入力するか start を使い切ると run が減り始める。
-  // 失敗の表示を出している間は 0。出すものが無いとき・入力中でないときは null
-  limitBar(now: number): { kind: "start" | "run"; left: number } | null {
+  // 失敗の表示を出している間は 0。出すものが無いとき・入力中でないときは null。
+  // behind は、start の後ろに run がまるごと控えているか (start が減ったところに run が見えるようにする)
+  limitBar(now: number): { kind: "start" | "run"; left: number; behind?: boolean } | null {
     if (this.phase !== "running" || (this.jariLimit <= 0 && this.jariStartLimit <= 0)) return null;
     const frac = (used: number, limit: number) => Math.max(0, Math.min(1, 1 - used / limit));
     if (this.retryAt !== null) return { kind: "run", left: 0 };
     if (this.index === 0 && now < this.startDeadline) {
       // まだ数え始めていない: 開始までの猶予があればその残り、無ければ制限時間をまるごと
       return this.jariStartLimit > 0
-        ? { kind: "start", left: frac(now - this.rowShownAt, this.jariStartLimit) }
+        ? { kind: "start", left: frac(now - this.rowShownAt, this.jariStartLimit), behind: this.jariLimit > 0 }
         : { kind: "run", left: 1 };
     }
     if (this.jariLimit > 0) return { kind: "run", left: frac(now - this.runStartAt, this.jariLimit) };
