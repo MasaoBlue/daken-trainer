@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils";
 import { emphasize } from "@/lib/emphasize";
 import type { TFn, TextKey } from "@/lib/i18n";
 import {
-  CLASSIC_DIRS, CLASSIC_IDS, PATTERN_ADJACENT_COUNTS, PATTERN_JARI_COUNTS, patternIsSets, patternSetSize, PATTERN_CHORD_SIZES, PATTERN_KINDS, PATTERN_SIGHT_COUNTS,
+  CLASSIC_DIRS, CLASSIC_IDS, PATTERN_ADJACENT_COUNTS, PATTERN_JARI_COUNTS, PATTERN_JARI_LIMITS, patternIsSets, patternSetSize, PATTERN_CHORD_SIZES, PATTERN_KINDS, PATTERN_SIGHT_COUNTS,
   PATTERN_CHORD_GAPS, PATTERN_PITCHES, PATTERN_TRILL_KEYS, PATTERN_TRILL_REPEATS, PATTERN_SIGHT_SETS, PATTERN_STREAM_COUNTS, PATTERN_VISIBLES, classicHasDir, patternGoal, trillPairs,
   type ClassicDir, type ClassicId, type PatternEngine, type PatternKind, type PatternMissKind, type PatternSettings,
 } from "@/lib/pattern";
@@ -43,7 +43,7 @@ const CLASSIC_LABELS: Record<ClassicId, TextKey> = {
   adjacent: "patAdjacent", adjrand: "patAdjRand", cross: "patCross", c4756: "pat4756",
 };
 const DIR_LABELS: Record<ClassicDir, TextKey> = { up: "patDirUp", down: "patDirDown", mixed: "patDirMixed" };
-const MISS_LABELS: Record<PatternMissKind, TextKey> = { extra: "patMissExtra", short: "patMissShort", wrong: "patMissWrong" };
+const MISS_LABELS: Record<PatternMissKind, TextKey> = { extra: "patMissExtra", short: "patMissShort", wrong: "patMissWrong", late: "patMissLate" };
 // 回数 / 段数の選択肢の表示。0 は無限
 const countLabel = (n: number) => n === 0 ? "∞" : String(n);
 
@@ -295,6 +295,9 @@ export default function PatternMode({
               <Label htmlFor="pattern-repeat-scr" className="text-xs cursor-pointer">{t("patChordRepeat")}</Label>
             </div>
           )}
+          {/* ジャリ: 1 個目の入力から最後の入力までに許す時間 */}
+          {settings.kind === "jari" && row(t("patJariLimit"),
+            smallSelect(settings.jariLimit, PATTERN_JARI_LIMITS, n => n === 0 ? t("patNoLimit") : `${n}ms`, jariLimit => set({ jariLimit }), "w-[88px]"))}
           {(!stream || settings.kind === "chord") && (
             <div className="h-6 flex items-center gap-2">
               <Checkbox

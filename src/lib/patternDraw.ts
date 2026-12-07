@@ -185,6 +185,14 @@ export function drawPatternGuide(
     st.at = now;
     const drop = st.offset * pitch;
     const visible = eng.visible;
+    // jari で間違えた直後: 欄を赤くし、譜面を薄くして「MISS」を出す (少し間をあけて、同じ譜面を出し直す)
+    const retrying = eng.retryAt !== null;
+    if (retrying) {
+      ctx.fillStyle = MISS_COLOR;
+      ctx.globalAlpha = 0.16;
+      ctx.fillRect(0, 0, width, H);
+      ctx.globalAlpha = 1;
+    }
     for (let j = Math.min(visible, eng.rows.length - eng.index) - 1; j >= 0; j--) {
       const row = eng.rows[eng.index + j];
       // 位置は整数にそろえる (小数のままだと、ノーツの縁がにじんでちらつく)
@@ -193,14 +201,27 @@ export function drawPatternGuide(
       for (const id of row) {
         const r = noteRect(id, yBottom);
         if (!r) continue;
+        ctx.globalAlpha = retrying ? 0.3 : 1;
         ctx.fillStyle = r.color;
         ctx.fillRect(r.x, r.y, r.w, r.h);
+        ctx.globalAlpha = 1;
         // 同時押しの途中: もう入力したレーンは緑の枠で示す
         if (j === 0 && eng.pressed.has(id)) {
           ctx.strokeStyle = CLEAR_COLOR; ctx.lineWidth = 2;
           ctx.strokeRect(r.x - 1, r.y - 1, r.w + 2, r.h + 2);
         }
       }
+    }
+
+    if (retrying) {
+      ctx.font = "bold 15px monospace";
+      const tw = ctx.measureText("MISS").width;
+      ctx.fillStyle = "rgba(11, 11, 11, 0.8)";
+      ctx.fillRect(Math.round(width / 2 - tw / 2) - 8, Math.round(H / 2) - 11, Math.ceil(tw) + 16, 22);
+      ctx.fillStyle = MISS_COLOR;
+      ctx.textAlign = "center";
+      ctx.fillText("MISS", width / 2, H / 2 + 5);
+      ctx.textAlign = "left";
     }
 
     // 入力できた段: ノーツのあった位置から光が広がって消える
