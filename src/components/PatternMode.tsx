@@ -157,8 +157,16 @@ export default function PatternMode({
           {/* 同時に押す数の候補。選んだ数の中からランダムに出す (1 つは必ず残す)。7 つ並べるので、見出しと 2 行に分ける */}
           {settings.kind === "chord" && (
             <>
-              <div className="h-6 flex items-center">
+              <div className="h-6 flex items-center justify-between">
                 <span className="text-xs text-muted-foreground">{t("patChordRange")}</span>
+                {/* 前の段と同じレーンが続く段を出すか */}
+                <div className="flex items-center gap-1.5" title={t("patChordRepeatHint")}>
+                  <Checkbox
+                    id="pattern-repeat" checked={settings.chordRepeat} disabled={locked}
+                    onCheckedChange={(c) => set({ chordRepeat: !!c })}
+                  />
+                  <Label htmlFor="pattern-repeat" className="text-xs cursor-pointer">{t("patChordRepeat")}</Label>
+                </div>
               </div>
               <div className="h-6 flex items-center">
                 <div className="flex w-full rounded-md border border-border overflow-hidden">

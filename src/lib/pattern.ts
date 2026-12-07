@@ -36,6 +36,7 @@ export interface PatternSettings {
   pitch: number;         // お手本の段と段の間隔 (px)。広いと見分けやすく、詰めると読みにくい
   chordGap: number;      // 同時押しで、最初の入力から最後の入力までに許す時間 (ms)。0 = 制限なし (押している間に入力すればよい)
   includeScr: boolean;   // sight / chord: スクラッチを混ぜるか
+  chordRepeat: boolean;  // chord: 前の段と同じレーンが続く段を出すか (false = 続けて同じレーンを出さない)
   missEnds: boolean;     // 間違えたら終わるか (false = ミスを数えて続ける)
   chordSizes: number[];  // chord: 同時に押す数の候補 (1〜7 から 1 つ以上。この中からランダムに選ぶ。1 は単独のノーツ)
   classic: ClassicId;    // classic: 形
@@ -56,7 +57,7 @@ export const PATTERN_CHORD_GAPS: ReadonlyArray<number> = [50, 100, 200, 500, 0];
 export const PATTERN_CHORD_SIZES: ReadonlyArray<number> = [1, 2, 3, 4, 5, 6, 7];
 
 export const PATTERN_DEFAULTS: PatternSettings = {
-  kind: "sight", sightCount: 7, sightSets: 0, streamCount: 20, visible: 3, pitch: 20, chordGap: 0, missEnds: true, includeScr: false, chordSizes: [2],
+  kind: "sight", sightCount: 7, sightSets: 0, streamCount: 20, visible: 3, pitch: 20, chordGap: 0, chordRepeat: true, missEnds: true, includeScr: false, chordSizes: [2],
   classic: "stairs", classicDir: "up", adjacentCount: 2,
 };
 
@@ -85,6 +86,7 @@ export function normalizePatternSettings(raw: Partial<PatternSettings> | undefin
     pitch: pick(raw?.pitch, PATTERN_PITCHES, d.pitch),
     chordGap: pick(raw?.chordGap, PATTERN_CHORD_GAPS, d.chordGap),
     includeScr: typeof raw?.includeScr === "boolean" ? raw.includeScr : d.includeScr,
+    chordRepeat: typeof raw?.chordRepeat === "boolean" ? raw.chordRepeat : d.chordRepeat,
     missEnds: typeof raw?.missEnds === "boolean" ? raw.missEnds : d.missEnds,
     chordSizes: normalizeChordSizes(raw),
     classic: pick(raw?.classic, CLASSIC_IDS, d.classic),
@@ -207,8 +209,14 @@ export function makeRowSource(s: PatternSettings, side: "1P" | "2P", rand: () =>
   if (s.kind === "chord") {
     return distinct(() => {
       const n = pickOne(s.chordSizes, rand);
-      const keys = pickSome(KEYS, n, rand);
-      return s.includeScr && rand() < 0.3 ? ["SCR", ...keys] : keys;
+      // 同じレーンを続けない設定のときは、前の段に無いレーンから選ぶ。
+      // 数が足りないとき (前の段と合わせて 7 を超える) だけ、足りない分を前の段のレーンから補う
+      const last: PatternRow = prev ?? [];
+      const fresh = s.chordRepeat ? KEYS : KEYS.filter(k => !last.includes(k));
+      const keys = pickSome(fresh, n, rand);
+      if (keys.length < n) keys.push(...pickSome(KEYS.filter(k => !keys.includes(k)), n - keys.length, rand));
+      const scr = s.includeScr && rand() < 0.3 && (s.chordRepeat || !last.includes("SCR"));
+      return scr ? ["SCR", ...keys] : keys;
     });
   }
   const fixed = CLASSIC_FIXED[s.classic];
