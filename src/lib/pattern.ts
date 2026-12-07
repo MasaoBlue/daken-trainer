@@ -10,7 +10,8 @@
 //   done      … 結果を表示。手を止めると (armed)、次の入力で新しい譜面が始まる
 //
 // 入力する量は、回数 (sight は譜面の回数、ほかは段数) か「無限」を選ぶ。
-// 無限は終わりが無く、間違えたところで終わる (何回 / 何段続けられたかを競う)。
+// 間違えたときの扱いは設定 (missEnds) で選ぶ: 終了 = その場で終わる / 続行 = ミスを数えて、同じ段から続ける。
+// 無限 + 終了は、何回 / 何段続けられたかを競う。無限 + 続行は終わりが無いので、キャンセルでやめる。
 // sight は、回数を決めたときは 1 回分 (sightCount 個) を入力し終えるとすぐ次の譜面を出す。
 // 無限のときは回で区切らず、sightCount 個が見えた状態でノーツを途切れずに出し続ける
 
@@ -35,6 +36,7 @@ export interface PatternSettings {
   pitch: number;         // お手本の段と段の間隔 (px)。広いと見分けやすく、詰めると読みにくい
   chordGap: number;      // 同時押しで、最初の入力から最後の入力までに許す時間 (ms)。0 = 制限なし (押している間に入力すればよい)
   includeScr: boolean;   // sight / chord: スクラッチを混ぜるか
+  missEnds: boolean;     // 間違えたら終わるか (false = ミスを数えて続ける)
   chordSizes: number[];  // chord: 同時に押す数の候補 (1〜7 から 1 つ以上。この中からランダムに選ぶ。1 は単独のノーツ)
   classic: ClassicId;    // classic: 形
   classicDir: ClassicDir; // classic: 向き (階段の仲間だけ)
@@ -54,7 +56,7 @@ export const PATTERN_CHORD_GAPS: ReadonlyArray<number> = [50, 100, 200, 500, 0];
 export const PATTERN_CHORD_SIZES: ReadonlyArray<number> = [1, 2, 3, 4, 5, 6, 7];
 
 export const PATTERN_DEFAULTS: PatternSettings = {
-  kind: "sight", sightCount: 7, sightSets: 0, streamCount: 20, visible: 3, pitch: 20, chordGap: 0, includeScr: false, chordSizes: [2],
+  kind: "sight", sightCount: 7, sightSets: 0, streamCount: 20, visible: 3, pitch: 20, chordGap: 0, missEnds: true, includeScr: false, chordSizes: [2],
   classic: "stairs", classicDir: "up", adjacentCount: 2,
 };
 
@@ -83,6 +85,7 @@ export function normalizePatternSettings(raw: Partial<PatternSettings> | undefin
     pitch: pick(raw?.pitch, PATTERN_PITCHES, d.pitch),
     chordGap: pick(raw?.chordGap, PATTERN_CHORD_GAPS, d.chordGap),
     includeScr: typeof raw?.includeScr === "boolean" ? raw.includeScr : d.includeScr,
+    missEnds: typeof raw?.missEnds === "boolean" ? raw.missEnds : d.missEnds,
     chordSizes: normalizeChordSizes(raw),
     classic: pick(raw?.classic, CLASSIC_IDS, d.classic),
     classicDir: pick(raw?.classicDir, CLASSIC_DIRS, d.classicDir),
@@ -254,7 +257,7 @@ export type PatternPhase = "ready" | "countdown" | "running" | "done";
 
 export interface PatternResult {
   // clear = ミスなしで最後まで / finish = ミスありで最後まで、または無限を間違えて終えた /
-  // failed = 回数を決めた sight を途中で間違えた
+  // failed = 回数や段数を決めた譜面を、途中で間違えて終えた
   verdict: "clear" | "finish" | "failed";
   cleared: number;             // 入力できた量 (sight は譜面の回数、ほかは段数)
   total: number;               // 目標の量 (0 = 無限)
@@ -405,8 +408,8 @@ export class PatternEngine {
     for (let i = k; i < this.log.length && (!this.chunked || this.log[i].set === set); i++) past.push(this.log[i].row);
     return { rows: !this.chunked || set === this.sets ? [...past, ...upcoming] : past, fail: null };
   }
-  // sight と無限は 1 回でも間違えたら終わり。ほかは数えるだけで、正しく入力するまで同じ段に留まる
-  private get strict() { return this.sight || this.infinite; }
+  // 設定が「終了」なら 1 回でも間違えたら終わり。「続行」なら数えるだけで、正しく入力するまで同じ段に留まる
+  private get strict() { return this.settings.missEnds; }
 
   // 回数を決めた sight: 次の 1 回分を作る
   private newSet() {

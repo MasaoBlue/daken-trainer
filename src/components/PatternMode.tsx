@@ -84,7 +84,7 @@ export default function PatternMode({
     || (settings.kind === "classic" && ["double", "spiral", "adjacent", "c4756"].includes(settings.classic));
 
   const row = (label: string, control: ReactNode) => (
-    <div className="h-7 flex items-center justify-between gap-2">
+    <div className="h-6 flex items-center justify-between gap-2">
       <span className="text-xs text-muted-foreground shrink-0">{label}</span>
       {control}
     </div>
@@ -97,14 +97,16 @@ export default function PatternMode({
       disabled={locked}
       onValueChange={(v) => { const o = options.find(x => String(x) === v); if (o !== undefined) onChange(o); }}
     >
-      <SelectTrigger className={cn("h-7 text-xs", width)}><SelectValue /></SelectTrigger>
+      <SelectTrigger className={cn("h-6 text-xs", width)}><SelectValue /></SelectTrigger>
       <SelectContent>
         {options.map(o => <SelectItem key={String(o)} value={String(o)} className="text-xs">{label(o)}</SelectItem>)}
       </SelectContent>
     </Select>
   );
 
-  const amount = infinite ? t("patAmountInf") : t(stream ? "patAmountRows" : "patAmountSets", { n: goalCount });
+  // 間違えたら終わる設定か (false = ミスを数えて続ける)
+  const strict = settings.missEnds;
+  const amount = infinite ? t(strict ? "patAmountInf" : "patAmountForever") : t(stream ? "patAmountRows" : "patAmountSets", { n: goalCount });
   // 定番の形の呼び名: 形 + (隣接同時は同時に押す数) + 向き
   const classicName = t(CLASSIC_LABELS[settings.classic])
     + (settings.classic === "adjacent" ? settings.adjacentCount : "")
@@ -124,16 +126,14 @@ export default function PatternMode({
   if (result) {
     if (settings.kind === "sight") {
       details.push([t("patFirst"), fmt(result.firstMs)], [t("patTotal"), fmt(result.totalMs)]);
-      // 間違えて終わったときは、その種類 (多い / 足りない / 誤入力)
-      if (engine.fail) details.push([t("patMiss"), t(MISS_LABELS[engine.fail.kind])]);
     } else {
       details.push([t("patPerRow"), fmt(result.avgRowMs)]);
-      // 無限は間違えたところで終わるので、ミスの数は出さない
-      if (!infinite) details.push([t("patMiss"), String(result.misses)]);
-      else if (engine.fail) details.push([t("patMiss"), t(MISS_LABELS[engine.fail.kind])]);
-      // 詳細は 3 行まで。無限は間違いの種類を優先し、同時のズレは出さない
-      if (result.avgSkewMs !== null && details.length < 3 && !infinite) details.push([t("patSkew"), fmt(result.avgSkewMs)]);
     }
+    // ミス: 間違えて終わったときはその種類 (多い / 足りない / 誤入力)、続行の設定なら数
+    if (engine.fail) details.push([t("patMiss"), t(MISS_LABELS[engine.fail.kind])]);
+    else if (!strict) details.push([t("patMiss"), String(result.misses)]);
+    // 詳細は 3 行まで
+    if (settings.kind !== "sight" && result.avgSkewMs !== null && details.length < 3) details.push([t("patSkew"), fmt(result.avgSkewMs)]);
   }
 
   return (
@@ -143,7 +143,8 @@ export default function PatternMode({
         {/* 種類 */}
         {row(t("patKind"), smallSelect(settings.kind, PATTERN_KINDS, k => t(KIND_LABELS[k]), kind => set({ kind }), "w-[96px]"))}
 
-        {/* 種類ごとの設定。行数は種類で変わるので、一番多い種類 (定番の形の隣接同時 = 7 行) の高さで固定する */}
+        {/* 種類ごとの設定。行数は種類で変わるので、一番多い種類 (同時押しと、定番の形の隣接同時 = 8 行) の高さで固定する。
+            行が多いので、1 行の高さは 24px に詰める */}
         <div className="h-[220px] flex flex-col gap-1">
           {settings.kind === "sight" && row(t("patNotes"), (
             <Segmented
@@ -156,10 +157,10 @@ export default function PatternMode({
           {/* 同時に押す数の候補。選んだ数の中からランダムに出す (1 つは必ず残す)。7 つ並べるので、見出しと 2 行に分ける */}
           {settings.kind === "chord" && (
             <>
-              <div className="h-7 flex items-center">
+              <div className="h-6 flex items-center">
                 <span className="text-xs text-muted-foreground">{t("patChordRange")}</span>
               </div>
-              <div className="h-7 flex items-center">
+              <div className="h-6 flex items-center">
                 <div className="flex w-full rounded-md border border-border overflow-hidden">
                   {PATTERN_CHORD_SIZES.map((n, i) => {
                     const on = settings.chordSizes.includes(n);
@@ -201,7 +202,7 @@ export default function PatternMode({
           {settings.kind === "classic" && settings.classic === "adjacent" && row(t("patAdjCount"),
             smallSelect(settings.adjacentCount, PATTERN_ADJACENT_COUNTS, n => String(n), adjacentCount => set({ adjacentCount })))}
           {(settings.kind === "sight" || settings.kind === "chord") && (
-            <div className="h-7 flex items-center gap-2">
+            <div className="h-6 flex items-center gap-2">
               <Checkbox
                 id="pattern-scr" checked={settings.includeScr} disabled={locked}
                 onCheckedChange={(c) => set({ includeScr: !!c })}
@@ -216,6 +217,14 @@ export default function PatternMode({
           {/* お手本の段と段の間隔。広いと見分けやすく、詰めると読みにくい */}
           {row(t("patPitch"),
             smallSelect(settings.pitch, PATTERN_PITCHES, n => `${n}px`, pitch => set({ pitch })))}
+          {/* 間違えたときの扱い: 終了 = その場で終わる / 続行 = ミスを数えて続ける */}
+          {row(t("patOnMiss"), (
+            <Segmented
+              options={["end", "goOn"] as const} value={settings.missEnds ? "end" : "goOn"} disabled={locked}
+              label={v => t(v === "end" ? "patMissEnd" : "patMissGoOn")}
+              onChange={(v) => set({ missEnds: v === "end" })} className="w-[84px]"
+            />
+          ))}
           {/* 同時押しで、最初の入力から最後の入力までに許す時間。制限なしは、先に押した鍵盤を離す前に入力すればよい */}
           {hasChord && row(t("patChordGap"),
             smallSelect(settings.chordGap, PATTERN_CHORD_GAPS, n => n === 0 ? t("patNoLimit") : `${n}ms`, chordGap => set({ chordGap }), "w-[88px]"))}
@@ -252,8 +261,8 @@ export default function PatternMode({
               {result.verdict === "clear" ? "CLEAR!" : result.verdict === "finish" ? "FINISH!" : "FAILED"}
             </div>
           )}
-          {/* 進行中のミスの数 (ミスで終わらない種類だけ) */}
-          {phase === "running" && stream && !infinite && (
+          {/* 進行中のミスの数 (ミスしても続ける設定のときだけ) */}
+          {phase === "running" && !strict && (
             <div className="flex justify-between">
               <span className="text-muted-foreground">{t("patMiss")}</span>
               {/* 直前の間違いの種類も添える */}
