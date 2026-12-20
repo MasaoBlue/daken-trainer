@@ -8,13 +8,13 @@
 
 import type { TextKey } from "./i18n";
 
-// off = 鳴らさない / piano・marimba = 鍵盤ごとに音の高さが違う / shaker・beep・wood = どの鍵盤も同じ音
+// off = 鳴らさない / piano・marimba = 鍵盤ごとに音の高さが違う / shaker・beep = どの鍵盤も同じ音
 // (piano はド〜シ、marimba はファ〜シ)
-export const KEY_SOUNDS = ["off", "piano", "marimba", "shaker", "beep", "wood"] as const;
+export const KEY_SOUNDS = ["off", "piano", "marimba", "shaker", "beep"] as const;
 export type KeySoundId = (typeof KEY_SOUNDS)[number];
 export const KEY_SOUND_LABELS: Record<KeySoundId, TextKey> = {
   off: "keySoundOff", piano: "keySoundPiano", marimba: "keySoundMarimba",
-  shaker: "keySoundShaker", beep: "keySoundBeep", wood: "keySoundWood",
+  shaker: "keySoundShaker", beep: "keySoundBeep",
 };
 // (ド〜シのピアノは、前は pianoC という名前だった。設定ファイルにその名前が残っていたら piano として読む)
 export const normalizeKeySound = (raw: unknown): KeySoundId =>
@@ -34,7 +34,7 @@ const NOTE_HZ_C: Record<string, number> = {
 const PITCHED: ReadonlySet<KeySoundId> = new Set<KeySoundId>(["piano", "marimba"]);
 // 音が消えるまでの長さ (秒)。先に作っておく波形の長さになる
 const LENGTH_SEC: Record<Exclude<KeySoundId, "off">, number> = {
-  piano: 1.0, marimba: 0.4, shaker: 0.3, beep: 0.12, wood: 0.1,
+  piano: 1.0, marimba: 0.4, shaker: 0.3, beep: 0.12,
 };
 
 // 全体の音量 (設定の音量が最大のとき)
@@ -139,26 +139,15 @@ function shaker(ac: BaseAudioContext, out: AudioNode, t: number) {
   for (const ratio of [2, 3, 4.16, 5.43, 6.79, 8.21]) tone(ac, bp, t, 540 * ratio, 0.25, "square");
 }
 
-// ピー: 高い音をまっすぐ短く鳴らす。ratio は高さの倍率 (スクラッチの向きで高さを変えるのに使う)
-function beep(ac: BaseAudioContext, out: AudioNode, t: number, ratio = 1) {
+// ピー: 高い音をまっすぐ短く鳴らす
+function beep(ac: BaseAudioContext, out: AudioNode, t: number) {
   const g = ac.createGain();
   g.gain.setValueAtTime(0.0001, t);
   g.gain.exponentialRampToValueAtTime(0.22, t + 0.004);
   g.gain.setValueAtTime(0.22, t + 0.07);
   g.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
   g.connect(out);
-  tone(ac, g, t, 1760 * ratio, 0.09);
-}
-
-// コッ: 木を叩いたような、ごく短い音 (高さがすばやく下がる)
-function wood(ac: BaseAudioContext, out: AudioNode, t: number, ratio = 1) {
-  const o = tone(ac, envelope(ac, out, t, 0.5, 0.05, 0.001), t, 1300 * ratio, 0.06);
-  o.frequency.exponentialRampToValueAtTime(750 * ratio, t + 0.03);
-  const hp = ac.createBiquadFilter();
-  hp.type = "highpass";
-  hp.frequency.value = 3000;
-  hp.connect(envelope(ac, out, t, 0.15, 0.012, 0.001));
-  noiseSource(ac, hp, t, 0.02);
+  tone(ac, g, t, 1760, 0.09);
 }
 
 // 時刻 t に、その種類の音を 1 回ぶん組み立てる
@@ -168,8 +157,7 @@ function build(ac: BaseAudioContext, out: AudioNode, t: number, id: Exclude<KeyS
   if (id === "piano") piano(ac, out, t, hz);
   else if (id === "marimba") marimba(ac, out, t, hz);
   else if (id === "shaker") shaker(ac, out, t);
-  else if (id === "beep") beep(ac, out, t);
-  else wood(ac, out, t);
+  else beep(ac, out, t);
 }
 
 // 試し聞き: 画面側でそのまま鳴らす (種類を選んだときに使う)
@@ -192,42 +180,30 @@ function pcm16Base64(samples: Float32Array): string {
 
 // ---- スクラッチを動かしたときの音 ----
 //
-// off = 鳴らさない / clap = クラップ (音声ファイル。Rust 側が持っている) / shaker・wood・beep = 鍵盤と同じ合成の音。
+// off = 鳴らさない / clap = クラップ (音声ファイル。Rust 側が持っている) / shaker = 鍵盤と同じ合成の音。
 // 名前が Dir で終わる種類は、押し引きで高さが変わる (押し = 高い、引き = 低い)
-export const SCRATCH_SOUNDS = ["off", "clap", "clapDir", "shaker", "wood", "woodDir", "beep", "beepDir"] as const;
+export const SCRATCH_SOUNDS = ["off", "clap", "clapDir", "shaker"] as const;
 export type ScratchSoundId = (typeof SCRATCH_SOUNDS)[number];
 export const SCRATCH_SOUND_LABELS: Record<ScratchSoundId, TextKey> = {
   off: "keySoundOff", clap: "scrSoundClap", clapDir: "scrSoundClapDir", shaker: "keySoundShaker",
-  wood: "keySoundWood", woodDir: "scrSoundWoodDir", beep: "keySoundBeep", beepDir: "scrSoundBeepDir",
 };
 // 未設定のとき (前の版の設定ファイル) は、クラップ音の ON / OFF から決める
 export const normalizeScratchSound = (raw: unknown, clapOn: unknown): ScratchSoundId =>
   SCRATCH_SOUNDS.find(id => id === raw) ?? (clapOn === false ? "off" : "clap");
 // 押し引きで高さが変わる種類か
 export const scratchSoundHasDir = (id: ScratchSoundId) => id.endsWith("Dir");
-// 押し引きで高さを変えるときの倍率 (押し、引きの順)。
-// コッ: およそ 3 半音ずつ上下。高さのはっきりしない音なので、差を大きめに取る
-// ピー: 2 半音上と 1 半音下 (短 3 度の差)。高さのはっきりした音なので、速く交互に鳴らしても濁らない間隔にする
-const DIR_RATIOS = { wood: [1.19, 0.84], beep: [1.122, 0.944] };
 
 // Rust 側で鳴らすための、スクラッチの音。clap は 0 = 波形を鳴らす / 1 = クラップ / 2 = 向きで高さの変わるクラップ。
-// sounds は「押し、引き」の順の波形で、押し引きで変わらない種類は 1 つだけ返す。「なし」は clap = 0 で空
+// sounds は波形 (シャンのときだけ 1 つ返す。クラップは Rust 側の音声ファイルを使うので空)。「なし」は clap = 0 で空
 export async function renderScratchSounds(id: ScratchSoundId): Promise<{ clap: number; rate: number; sounds: string[] }> {
   if (id === "off") return { clap: 0, rate: RENDER_RATE, sounds: [] };
   if (id === "clap" || id === "clapDir") return { clap: id === "clap" ? 1 : 2, rate: RENDER_RATE, sounds: [] };
-  const base = id === "shaker" ? "shaker" : id === "wood" || id === "woodDir" ? "wood" : "beep";
-  const ratios = scratchSoundHasDir(id) && base !== "shaker" ? DIR_RATIOS[base] : [1];
-  const sounds = await Promise.all(ratios.map(async (ratio) => {
-    const ac = new OfflineAudioContext(1, Math.ceil(RENDER_RATE * LENGTH_SEC[base]), RENDER_RATE);
-    const out = ac.createGain();
-    out.gain.value = MASTER_GAIN;
-    out.connect(ac.destination);
-    if (base === "shaker") shaker(ac, out, 0);
-    else if (base === "wood") wood(ac, out, 0, ratio);
-    else beep(ac, out, 0, ratio);
-    return pcm16Base64((await ac.startRendering()).getChannelData(0));
-  }));
-  return { clap: 0, rate: RENDER_RATE, sounds };
+  const ac = new OfflineAudioContext(1, Math.ceil(RENDER_RATE * LENGTH_SEC.shaker), RENDER_RATE);
+  const out = ac.createGain();
+  out.gain.value = MASTER_GAIN;
+  out.connect(ac.destination);
+  shaker(ac, out, 0);
+  return { clap: 0, rate: RENDER_RATE, sounds: [pcm16Base64((await ac.startRendering()).getChannelData(0))] };
 }
 
 // Rust 側で鳴らすための波形を作る。sounds は鍵盤ごと (1〜7 鍵の順) の波形で、
