@@ -53,6 +53,13 @@ import { PatternEngine, PATTERN_DEFAULTS, PATTERN_FREEZE_DELAY_MS, normalizePatt
 import { drawPatternGuide, patternBandH } from "./lib/patternDraw";
 import { InputMonitor } from "./components/InputMonitor";
 
+// 「動画と見比べる」を画面に出すか。いったん外してある (コードは残す)。
+// 設定ファイルで on になっていても、ここが false の間は動画の欄を出さない
+const VIDEO_COMPARE_SHOWN: boolean = false;
+
+// グラフの対象の「全レーン」を選択肢に出すか。いったん外してある (コードは残す)
+const ALL_LANES_SHOWN: boolean = false;
+
 // リポジトリの URL (About に出す) と、起動時の更新の確認
 import { REPO_URL, checkUpdate, type UpdateInfo } from "./lib/update";
 
@@ -1558,7 +1565,7 @@ export default function App() {
   };
   // 動画と見比べる (Free)。欄を出している間はウィンドウの幅を広げる
   const [videoSettings, setVideoSettings] = useState<VideoSettings>(VIDEO_DEFAULTS);
-  const showVideo = appMode === "free" && videoSettings.on;
+  const showVideo = VIDEO_COMPARE_SHOWN && appMode === "free" && videoSettings.on;
   const videoShownRef = useRef(false);
   useEffect(() => {
     // 起動時に欄を出さない場合は、ウィンドウの大きさに触らない (手で変えた大きさを保つ)
@@ -3420,14 +3427,16 @@ export default function App() {
               )}
               <div className="border-t border-border mt-2 pt-2">{guideClapToggle}</div>
               {/* 動画と見比べる: 右側に動画の欄を出す (ウィンドウの幅が広がる) */}
-              <div className="flex items-center gap-2 mt-2">
-                <Checkbox
-                  id="video-on"
-                  checked={videoSettings.on}
-                  onCheckedChange={(checked) => handleVideoSettingsChange({ ...videoSettings, on: !!checked })}
-                />
-                <Label htmlFor="video-on" className="text-xs cursor-pointer">{t("videoCompare")}</Label>
-              </div>
+              {VIDEO_COMPARE_SHOWN && (
+                <div className="flex items-center gap-2 mt-2">
+                  <Checkbox
+                    id="video-on"
+                    checked={videoSettings.on}
+                    onCheckedChange={(checked) => handleVideoSettingsChange({ ...videoSettings, on: !!checked })}
+                  />
+                  <Label htmlFor="video-on" className="text-xs cursor-pointer">{t("videoCompare")}</Label>
+                </div>
+              )}
             </CardContent>
           </Card>
         )}
@@ -3948,7 +3957,7 @@ export default function App() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="auto" className="text-xs">{t("auto")}</SelectItem>
-                    <SelectItem value={ALL_LANES} className="text-xs">{t("allLanes")}</SelectItem>
+                    {ALL_LANES_SHOWN && <SelectItem value={ALL_LANES} className="text-xs">{t("allLanes")}</SelectItem>}
                     <SelectItem value="SCR" className="text-xs">Scratch</SelectItem>
                     {LANE_DEFS.filter(l => l.id.startsWith("KEY")).map(l => (
                       <SelectItem key={l.id} value={l.id} className="text-xs">{l.label}</SelectItem>
