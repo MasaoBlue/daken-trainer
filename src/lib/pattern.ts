@@ -741,7 +741,7 @@ export class PatternEngine {
     this.sets = 0;
     this.chunk = 0;
     this.chunkRows.clear();
-    // jari を間違えて終わったあとは、同じ譜面をやり直す (設定を変えたとき・キャンセルしたときは新しい譜面)
+    // retryRows が入っていれば、その譜面で始める (今は入れる所が無いので、いつも新しい譜面になる)
     this.retryAt = null;
     this.retryView = null;
     const retry = this.settings.kind === "jari" ? this.retryRows : null;
@@ -829,7 +829,8 @@ export class PatternEngine {
     if (this.strict) {
       this.failLanes = lanes;
       this.fail = { kind, at: t, row, index, pressed, extra, prev, ahead, overMs, inTime, ok };
-      if (this.settings.kind === "jari") this.retryRows = this.rows;
+      // 間違えて終わったあとの再挑戦では、同じ譜面ではなく新しい譜面を出す。
+      // (同じ譜面をやり直す仕組み retryRows は残してある。ここで this.rows を入れると、次の開始で同じ譜面になる)
       this.finish(t, true);
     } else {
       if (this.settings.kind === "jari") {
