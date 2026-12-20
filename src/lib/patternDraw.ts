@@ -457,7 +457,8 @@ function drawGuide(
 
 // ---- 状態の帯 ----------------------------------------------------------------
 //
-// お手本の欄のすぐ下に 1 行で出す: 左 = 進み具合 (背景に、左から伸びるバー) / 中央 = 判定と間違いの種類 / 右 = ミスの数 (続行のときだけ)。
+// お手本の欄のすぐ下に 1 行で出す: 左 = 進み具合 (背景に、左から伸びるバー) / 中央 = 判定と間違いの種類 / 右 = 失敗の数 (続行のときだけ)。
+// 判定の言葉は辞書の言葉で出す (日本語は「成功」「失敗」。設定欄やグラフの言葉とそろえる)
 // お手本を見ていても入力履歴を見ていても目に入るよう、入力の位置のすぐ下に置く。高さは変えない
 function drawStrip(
   ctx: CanvasRenderingContext2D,
@@ -465,7 +466,7 @@ function drawStrip(
   width: number,
   y0: number,
   missText: Record<PatternMissKind, string>,
-  missLabel: string,
+  labels: PatternStripLabels,
   hist: PatternHistView | null,
 ) {
   const s = eng.settings;
@@ -487,7 +488,7 @@ function drawStrip(
     ctx.font = "bold 13px monospace";
     ctx.fillStyle = a.fail ? MISS_COLOR : CLEAR_COLOR;
     ctx.textAlign = "center";
-    ctx.fillText(a.fail ? (a.set.missEnds ? "FAILED" : "MISS") + detail(a.fail) : "CLEAR!", width / 2, y0 + 17);
+    ctx.fillText(a.fail ? (a.set.missEnds ? labels.failEnd : labels.fail) + detail(a.fail) : labels.clear, width / 2, y0 + 17);
     ctx.textAlign = "left";
     return;
   }
@@ -522,10 +523,10 @@ function drawStrip(
   let text = "", color = MISS_COLOR;
   if (eng.phase === "done" && eng.result) {
     const v = eng.result.verdict;
-    text = (v === "clear" ? "CLEAR!" : v === "finish" ? "FINISH!" : "FAILED") + (eng.fail ? detail(eng.fail) : "");
+    text = (v === "clear" ? labels.clear : v === "finish" ? "FINISH!" : labels.failEnd) + (eng.fail ? detail(eng.fail) : "");
     if (v !== "failed") color = CLEAR_COLOR;
   } else if (eng.retryView) {
-    text = "MISS" + detail(eng.retryView.fail);
+    text = labels.fail + detail(eng.retryView.fail);
   }
   if (text) {
     ctx.font = "bold 13px monospace";
@@ -534,12 +535,12 @@ function drawStrip(
     ctx.fillText(text, width / 2, ty);
   }
 
-  // ミスの数 (間違えても続ける設定で、進行中のときだけ)
+  // 失敗の数 (間違えても続ける設定で、進行中のときだけ)
   if (eng.phase === "running" && !s.missEnds) {
     ctx.font = "12px monospace";
-    ctx.fillStyle = eng.misses > 0 ? MISS_COLOR : "#a1a1aa";
+    ctx.fillStyle = eng.misses > 0 ? "#fafafa" : "#a1a1aa";
     ctx.textAlign = "right";
-    ctx.fillText(`${missLabel} ${eng.misses}`, width - 8, ty);
+    ctx.fillText(`${labels.count} ${eng.misses}`, width - 8, ty);
   }
   ctx.textAlign = "left";
 }
@@ -547,6 +548,8 @@ function drawStrip(
 // お手本の欄と、その下の状態の帯を描く
 // 過去の挑戦を見返しているときに出すもの (その回の記録と、欄の左上に添える設定・時刻の文)
 export interface PatternHistView { attempt: PatternAttempt; label: string }
+// 状態の帯に出す言葉: clear = 押し切れた / fail = 間違えた (続行) / failEnd = 間違えて終わった / count = 失敗の数に添える呼び名
+export interface PatternStripLabels { clear: string; fail: string; failEnd: string; count: string }
 
 export function drawPatternGuide(
   ctx: CanvasRenderingContext2D,
@@ -560,11 +563,11 @@ export function drawPatternGuide(
   prompt: string,
   // 間違いの種類の呼び名
   missText: Record<PatternMissKind, string>,
-  // 「ミス」の呼び名 (帯の右に、数と並べて出す)
-  missLabel: string,
+  // 帯に出す判定の言葉と、失敗の数に添える呼び名
+  labels: PatternStripLabels,
   // 過去の挑戦を見返しているときの、その回。見返していなければ null
   hist: PatternHistView | null = null,
 ) {
   drawGuide(ctx, eng, laneDefs, width, now, viewT, prompt, hist);
-  drawStrip(ctx, eng, width, guideH(eng), missText, missLabel, hist);
+  drawStrip(ctx, eng, width, guideH(eng), missText, labels, hist);
 }

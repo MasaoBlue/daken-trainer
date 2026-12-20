@@ -497,11 +497,13 @@ export interface PatternBand { from: number; to: number; end?: number; overMs?: 
 
 // jari: 1 回の挑戦 (譜面 1 つを、押し切るか間違えるまで) の記録。起動している間、あとから見返すために残す。
 // n は通し番号、wall は終わった日時 (Date.now())、endAt は終わった時刻 (入力と同じ、起動からの ms)。
-// fail が null なら押し切れた回。band は入力履歴に出す時間の範囲。set はそのときの設定
+// fail が null なら押し切れた回。band は入力履歴に出す時間の範囲。set はそのときの設定。
+// ms は、押し切れた回の、1 個目の入力から最後の入力までにかかった時間 (間違えた回は null)
 export interface PatternAttempt {
   n: number;
   wall: number;
   endAt: number;
+  ms: number | null;
   rows: PatternRow[];
   fail: PatternFail | null;
   band: PatternBand | null;
@@ -833,7 +835,8 @@ export class PatternEngine {
   private attempt(fail: PatternFail | null, band: PatternBand | null, t: number): PatternAttempt {
     const s = this.settings;
     return {
-      n: this.history.length + 1, wall: Date.now(), endAt: t, rows: this.rows, fail, band,
+      n: this.history.length + 1, wall: Date.now(), endAt: t, ms: fail === null ? Math.max(0, t - this.setFirstAt) : null,
+      rows: this.rows, fail, band,
       set: { count: s.jariCount, limit: this.jariLimit, limitBy: s.jariLimitBy, noteDiv: s.jariNoteDiv, missEnds: s.missEnds },
     };
   }

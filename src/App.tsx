@@ -51,6 +51,7 @@ import ConstantMode from "./components/ConstantMode";
 import SustainMode from "./components/SustainMode";
 import { ModeSelect } from "./components/ModeSelect";
 import PatternMode from "./components/PatternMode";
+import PatternChart from "./components/PatternChart";
 import VideoPanel, { VIDEO_W } from "./components/VideoPanel";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { PatternEngine, PATTERN_DEFAULTS, PATTERN_FREEZE_DELAY_MS, normalizePatternSettings, type PatternAttempt, type PatternBand, type PatternFail, type PatternMissKind, type PatternSettings } from "./lib/pattern";
@@ -1565,6 +1566,10 @@ export default function App() {
   // Pattern: 過去の挑戦を見返しているときの、その回 (engine.history の添字)。見返していなければ null。
   // ref は描画ループ用で、その回の記録、お手本の欄に添える文、入力履歴を止めている時刻を持つ
   const [patternHist, setPatternHist] = useState<number | null>(null);
+  // 入力履歴をさかのぼって見ている時刻にあたる挑戦 (engine.history の添字)。さかのぼっていなければ null。
+  // グラフで、その回だけを濃く出すのに使う (履歴の ◀ ▶ で見返しているときと同じ見た目にする)
+  const [patternViewIdx, setPatternViewIdx] = useState<number | null>(null);
+  const patternViewIdxRef = useRef<number | null>(null);
   const patternHistRef = useRef<{ attempt: PatternAttempt; label: string; viewMs: number } | null>(null);
   // Pattern で間違えて終わったとき、入力履歴のレーンを止めた「間違えた時刻」(同じ終わりで 2 度止めないため)
   const patternFrozenAtRef = useRef<number | null>(null);
@@ -1578,8 +1583,6 @@ export default function App() {
   // スタートボタンを押している間 true (押しながらスクラッチを回すと、Pattern のお手本をさかのぼる)
   const startHeldRef = useRef(false);
   const patternScrollAtRef = useRef(-Infinity);
-  // お手本の欄をドラッグしている間の、開始位置
-  const guideDragRef = useRef<{ startY: number; startPos: number } | null>(null);
   // Pattern のお手本を、段の単位でさかのぼる / 進める。入力履歴も、その段を入力した時刻へ一緒に動かす。
   // to には、今の位置 (入力し終えた段の数) から次の位置を返す関数を渡す
   const scrollPatternRow = (to: (pos: number) => number) => {
@@ -1610,7 +1613,7 @@ export default function App() {
   const patternPromptRef = useRef("");
   // 間違いの種類の呼び名 (お手本の欄の「MISS」に添える)
   const patternMissTextRef = useRef<Record<PatternMissKind, string>>({ extra: "", short: "", wrong: "", early: "", late: "" });
-  const patternMissLabelRef = useRef("");
+  const patternMissLabelRef = useRef({ clear: "", fail: "", failEnd: "", count: "" });
   const sustainSettingsRef = useRef<SustainSettings>(SUSTAIN_DEFAULTS);
   // 今のモードの目標回数 (Constant / Sustain で回数を選んでいるときだけ。∞ や他のモードは null)。
   // グラフの目印用に描画ループから読むので、描画のたびに最新値を入れる
@@ -3021,6 +3024,18 @@ export default function App() {
             patternRetryFrozenRef.current = null;
             patternRetryFailRef.current = null;
           }
+          // 入力履歴をさかのぼっている間 (止めた位置より前を見ている間) は、その時刻にあたる挑戦を調べておく。
+          // 間違えた直後に自動で止めただけの間は、さかのぼっていないので対象にしない
+          let viewIdx: number | null = null;
+          const pausedMax = pausedMaxMsRef.current;
+          if (playbackRef.current.mode !== "live" && patternHistRef.current === null && pausedMax !== null && viewNowMs < pausedMax - 1) {
+            const k = patternEngine.history.findIndex(a => a.endAt >= viewNowMs);
+            if (k >= 0) viewIdx = k;
+          }
+          if (viewIdx !== patternViewIdxRef.current) {
+            patternViewIdxRef.current = viewIdx;
+            setPatternViewIdx(viewIdx);
+          }
           ctxRef.current.save();
           ctxRef.current.translate(0, patternBandH(patternEngine));
         }
@@ -3196,28 +3211,19 @@ export default function App() {
       const nowMs = performance.now() - startRef.current;
       const pb = playbackRef.current;
       const cur = pb.mode === "live" ? nowMs : pb.mode === "playing" ? pb.viewMs + (nowMs - pb.startedAt) : pb.viewMs;
-      // お手本の欄をつかんだら、お手本を段の単位で動かす (下へ引くと先の段が下りてくる)
-      if (onGuide(e)) {
-        guideDragRef.current = { startY: e.clientY, startPos: patternEngine.rowPosAt(cur) };
-        scrollPatternRow(pos => pos);
-        return;
-      }
+      // レーンをつかめるのは、ノーツの出る範囲だけ (お手本の欄やレーンの見出しでは動かさない)
+      const top = HEADER_H + (appModeRef.current === "pattern" ? patternBandH(patternEngine) : 0);
+      if (e.clientY - canvas.getBoundingClientRect().top < top) return;
       dragRef.current = { startY: e.clientY, startViewMs: cur };
       pause(cur);
     };
     const onMouseMove = (e: MouseEvent) => {
-      const g = guideDragRef.current;
-      if (g) {
-        const rows = Math.round((e.clientY - g.startY) / patternEngine.settings.pitch);
-        scrollPatternRow(() => g.startPos + rows);
-        return;
-      }
       if (!dragRef.current) return;
       const nowMs = performance.now() - startRef.current;
       const dy = e.clientY - dragRef.current.startY;
       playbackRef.current.viewMs = Math.max(0, Math.min(dragRef.current.startViewMs + dy * getMsPerPx() * 3, nowMs));
     };
-    const onMouseUp = () => { dragRef.current = null; guideDragRef.current = null; };
+    const onMouseUp = () => { dragRef.current = null; };
     // グラフのレーンのノーツにマウスを乗せたら、グラフの同じ点に注目させる
     const onHover = (e: MouseEvent) => {
       if (dragRef.current) return;
@@ -3316,6 +3322,38 @@ export default function App() {
     playbackRef.current = { mode: "paused", viewMs, startedAt: 0 };
     setMode("paused");
   };
+  // Pattern: グラフの棒にマウスを乗せている間、その回を一時的に見返す (ほかのモードのグラフと同じ動き)。
+  // ここには乗せる前の状態を入れておき、マウスを外したら戻す。クリックしたら捨てる (その回を見返したままにする)。
+  // shown は、乗せて出した見返しの状態。入力などで別の状態に移っていたら、戻さない
+  const patternPreviewRef = useRef<{
+    pb: { mode: PlaybackMode; viewMs: number; startedAt: number }; pausedMax: number | null;
+    hist: typeof patternHistRef.current; shown: typeof patternHistRef.current;
+  } | null>(null);
+  const previewPatternHist = (i: number | null) => {
+    const saved = patternPreviewRef.current;
+    const valid = saved !== null && patternHistRef.current === saved.shown;
+    if (i === null) {
+      patternPreviewRef.current = null;
+      if (!saved || !valid) return;
+      patternHistRef.current = saved.hist;
+      const idx = saved.hist ? patternEngine.history.indexOf(saved.hist.attempt) : -1;
+      setPatternHist(idx >= 0 ? idx : null);
+      playbackRef.current = saved.pb;
+      pausedMaxMsRef.current = saved.pausedMax;
+      setMode(saved.pb.mode);
+      return;
+    }
+    if (!patternEngine.history[i]) return;
+    const before = saved && valid ? saved
+      : { pb: { ...playbackRef.current }, pausedMax: pausedMaxMsRef.current, hist: patternHistRef.current };
+    selectPatternHist(i);
+    patternPreviewRef.current = { pb: before.pb, pausedMax: before.pausedMax, hist: before.hist, shown: patternHistRef.current };
+  };
+  // クリックしたとき: その回を見返したままにする
+  const pinPatternHist = (i: number | null) => {
+    patternPreviewRef.current = null;
+    selectPatternHist(i);
+  };
   const goLive = () => {
     const nowMs = performance.now() - startRef.current;
     pausedMaxMsRef.current = null;
@@ -3360,7 +3398,7 @@ export default function App() {
   );
 
   patternPromptRef.current = t("promptStart");
-  patternMissLabelRef.current = t("patMiss");
+  patternMissLabelRef.current = { clear: t("patResultClear"), fail: t("patResultFail"), failEnd: t("patResultFailEnd"), count: t("patMiss") };
   patternMissTextRef.current = { extra: t("patMissExtra"), short: t("patMissShort"), wrong: t("patMissWrong"), early: t("patMissEarly"), late: t("patMissLate") };
 
   // お手本のクラップの切り替え。今のモードの目標の間隔で鳴らし、入力が始まったら止める。
@@ -4077,8 +4115,22 @@ export default function App() {
       </div>
 
 
-      {/* 棒グラフ (Canvas) */}
-      <Card className="w-full">
+      {/* Pattern のときは、入力の間隔のグラフの代わりに、挑戦ごとの記録のグラフを出す */}
+      {appMode === "pattern" && (
+        <PatternChart
+          engine={patternEngine} histIndex={patternHist ?? patternViewIdx} onHist={pinPatternHist} onPreview={previewPatternHist} t={t}
+          overflow={chartOverflow}
+          onOverflowChange={(o) => {
+            setChartOverflow(o);
+            chartOverflowRef.current = o;
+            setChartTooltip(null);
+            updateConfig("display", { chartOverflow: o });
+          }}
+        />
+      )}
+
+      {/* 棒グラフ (Canvas)。Pattern のときは隠すだけにする (外すと、描画ループが持っているキャンバスが無くなる) */}
+      <Card className={appMode === "pattern" ? "hidden" : "w-full"}>
         <CardHeader className="pb-1 pt-3 px-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
