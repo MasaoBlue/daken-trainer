@@ -157,7 +157,7 @@ const ja = {
   // 間違いの種類
   patMissExtra: "押しすぎ",
   patMissShort: "足りない",
-  patMissWrong: "誤入力",
+  patMissWrong: "押し間違い",
   patMissEarly: "順番間違い",
   patMissLate: "時間切れ",
   patJariLimit: "制限時間",

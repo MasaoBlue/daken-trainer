@@ -860,6 +860,10 @@ export class PatternEngine {
     }
     // jari: 1 個目を入力しないまま「開始まで」が切れて数え始めていたなら、その範囲を残す
     if (this.index === 0 && this.jariLimit > 0 && this.retryAt === null && t >= this.startDeadline) this.addBand(this.startDeadline);
+    // jari: 1 個目から間違えたときは、まだ数え始めていないので範囲が無い。入力履歴でその回の場所が分かるよう、
+    // 間違えた入力の時刻から数え始めたものとして、範囲を残す (正しく押せていれば、ここから数え始めていた)
+    else if (this.settings.kind === "jari" && this.index === 0 && this.jariLimit > 0 && this.retryAt === null
+      && this.graceRows === null && !this.curBand && !this.histBand) this.addBand(t);
     // 記録に残す時間の範囲 (押し切った直後の押しすぎは、取り消した記録の分を引き継ぐ)
     const band = this.curBand ?? this.histBand;
     this.histBand = null;

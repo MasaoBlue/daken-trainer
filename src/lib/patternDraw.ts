@@ -52,6 +52,8 @@ const dropStates = new WeakMap<PatternEngine, { done: number; offset: number; at
 const previewStates = new WeakMap<PatternEngine, { key: string; scr: boolean; next: () => PatternRow; rows: PatternRow[]; pos: number; at: number }>();
 // 見本の濃さ
 const PREVIEW_ALPHA = 0.3;
+// 間違えたあとの表示で、正しく押せていたノーツに付ける影 (ノーツと同じ色) のぼかしの大きさ (px)
+const OK_GLOW_BLUR = 8;
 // 譜面を止めたまま出すときの、入力できたノーツの濃さ (間違えたあとの表示では薄くしない)
 const DONE_ALPHA = 0.22;
 // 見本が 1 段ぶん流れる時間。段の間隔に合わせて、流れる速さがおよそ 80px/秒になるようにする
@@ -91,8 +93,6 @@ function drawGuide(
   viewT: number | null,
   // 譜面を出していない間に出す案内 (「入力で開始」)
   prompt: string,
-  // 間違いの種類の呼び名 (間違えたレーンの横に添える)
-  missText: Record<PatternMissKind, string>,
   // 過去の挑戦を見返しているときの、その回。見返していなければ null
   hist: PatternHistView | null,
 ) {
@@ -152,31 +152,6 @@ function drawGuide(
     ctx.globalAlpha = 1;
   };
 
-  // 押しすぎ・順番ミス: その段に無いのに押したレーンの横に、間違いの種類を札で出す (何が起きたかを、起きた場所で読めるように)
-  // avoid は、札を置きたくない側のレーン (押すはずだったノーツのレーン。そこから矢印が来る)
-  const drawTag = (fail: PatternFail, row: number, avoid?: string) => {
-    if (fail.kind !== "extra" && fail.kind !== "early") return;
-    const r = fail.extra.length > 0 ? noteRect(fail.extra[0], baseY - row * pitch) : null;
-    if (!r) return;
-    ctx.font = "bold 12px monospace";
-    const text = missText[fail.kind];
-    const w = Math.ceil(ctx.measureText(text).width) + 12, h = 18;
-    // レーンの右に置く。右に入らないとき・右から矢印が来るときは左に置く (左に入らなければ右のまま)
-    const right = r.laneX + r.laneW + 3, left = r.laneX - 3 - w;
-    const from = avoid ? laneX.get(avoid) : undefined;
-    const preferLeft = from !== undefined && from.x > r.laneX;
-    const x = (preferLeft && left >= 0) || right + w > width ? left : right;
-    const y = Math.max(1, Math.min(H - LIMIT_BAR_H - 1 - h, Math.round(r.y + r.h / 2 - h / 2)));
-    // ノーツに重なっても下が見えるよう、背景は付けない。文字が埋もれないよう、暗い縁取りだけ付ける
-    ctx.textAlign = "center";
-    ctx.lineJoin = "round";
-    ctx.strokeStyle = "rgba(11, 11, 11, 0.9)"; ctx.lineWidth = 3;
-    ctx.strokeText(text, x + w / 2, y + 13);
-    ctx.fillStyle = MISS_COLOR;
-    ctx.fillText(text, x + w / 2, y + 13);
-    ctx.textAlign = "left";
-  };
-
   // お手本を動きなしで出す。fail があれば、一番下の段に「正解と実際」の印を付ける
   const drawMarked = (rows: PatternRow[], fail: PatternFail | null) => {
     // 間違えたあとの時刻: 問題のあるレーン (足りなかった / 余分に押した) を赤くする
@@ -208,7 +183,6 @@ function drawGuide(
         ctx.setLineDash([]);
       }
     }
-    if (fail) drawTag(fail, 0);
   };
 
   // 譜面を止めたまま出す: 譜面をまるごとその場に置き、下から done 段 (入力できた段) を薄くする。
@@ -222,19 +196,16 @@ function drawGuide(
       for (const id of rows[j]) {
         const r = noteRect(id, yBottom);
         if (!r) continue;
-        // 入力できたノーツは薄くする。間違えたあとと、過去の回を見返すときは、譜面を読み直せるよう、ふつうの色のままにする
-        // (どこまで押せたかは、緑の枠で分かる)
-        ctx.fillStyle = j < done && fail === null && !cleared ? dimColor(r.color, DONE_ALPHA) : r.color;
-        ctx.fillRect(r.x, r.y, r.w, r.h);
-        // 間違えたときは、正しく押せていたノーツを薄い緑の枠で囲む (どこまで合っていたかが分かるように)
-        // 時間切れのときは、制限時間に間に合った段までを緑で囲む。時間が切れた段は赤で囲み、それより後は囲まない
+        // 間違えたときと、過去の回を見返すときは、正しく押せていたノーツの周りに、ノーツと同じ色の影を付けて光らせる
+        // (どこまで合っていたかが分かるように。枠や別の色を重ねると、ノーツそのものが読みにくくなる)。
+        // 時間切れのときは、制限時間に間に合った段までを光らせる。時間が切れた段は赤で囲み、それより後は何も付けない
         const okRows = cleared ? rows.length : fail === null ? 0 : fail.kind === "late" && fail.inTime !== undefined ? Math.min(done, fail.inTime) : done;
-        if (j < okRows) {
-          ctx.globalAlpha = 0.85;
-          ctx.strokeStyle = CLEAR_COLOR; ctx.lineWidth = 2;
-          ctx.strokeRect(r.x - 1, r.y - 1, r.w + 2, r.h + 2);
-          ctx.globalAlpha = 1;
-        } else if (fail !== null && fail.kind === "late" && j === fail.inTime) {
+        // 入力中は、入力できたノーツを薄くする。間違えたあとと、過去の回を見返すときは、譜面を読み直せるよう、ふつうの色のままにする
+        ctx.fillStyle = j < done && fail === null && !cleared ? dimColor(r.color, DONE_ALPHA) : r.color;
+        if (j < okRows) { ctx.shadowColor = r.color; ctx.shadowBlur = OK_GLOW_BLUR; }
+        ctx.fillRect(r.x, r.y, r.w, r.h);
+        ctx.shadowColor = "transparent"; ctx.shadowBlur = 0;
+        if (fail !== null && fail.kind === "late" && j === fail.inTime) {
           ctx.strokeStyle = MISS_COLOR; ctx.lineWidth = 2;
           ctx.strokeRect(r.x - 1, r.y - 1, r.w + 2, r.h + 2);
         }
@@ -271,7 +242,6 @@ function drawGuide(
           ctx.beginPath(); ctx.moveTo(x2, cy); ctx.lineTo(x2 - dir * 6, cy - 3); ctx.lineTo(x2 - dir * 6, cy + 3); ctx.closePath(); ctx.fill();
         }
       }
-      drawTag(fail, fail.index, want);
     }
   };
 
@@ -496,9 +466,8 @@ function drawStrip(
   ctx.fillStyle = "#18181b";
   ctx.fillRect(0, y0, width, STRIP_H);
   // 判定に添える、間違いの種類 (遅れて押し切ったときは、遅れた時間も添える)。
-  // 押し間違いは印で分かるので、種類は添えない。押しすぎ・順番間違いは、お手本の間違えた場所に札で出るので、ここには出さない
-  const detail = (f: PatternFail) => f.kind === "wrong" || f.kind === "extra" || f.kind === "early" ? ""
-    : "  " + missText[f.kind] + (f.overMs !== undefined ? ` +${Math.round(f.overMs)}ms` : "");
+  // 種類の文字はここだけに出す (お手本の欄には、枠と矢印の印だけを出す)
+  const detail = (f: PatternFail) => "  " + missText[f.kind] + (f.overMs !== undefined ? ` +${Math.round(f.overMs)}ms` : "");
 
   // 過去の挑戦を見返している間: 左に何回目か、中央にその回の判定を出す (進み具合のバーは出さない)
   if (hist) {
@@ -589,6 +558,6 @@ export function drawPatternGuide(
   // 過去の挑戦を見返しているときの、その回。見返していなければ null
   hist: PatternHistView | null = null,
 ) {
-  drawGuide(ctx, eng, laneDefs, width, now, viewT, prompt, missText, hist);
+  drawGuide(ctx, eng, laneDefs, width, now, viewT, prompt, hist);
   drawStrip(ctx, eng, width, guideH(eng), missText, missLabel, hist);
 }

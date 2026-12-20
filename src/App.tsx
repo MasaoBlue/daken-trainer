@@ -231,7 +231,7 @@ function drawTimeline(
   // グラフでマウスを乗せている点に対応する入力 (そのノーツだけを明るく残し、ほかを暗くする)。無ければ null
   mark: { laneId: string; t: number } | null,
   // 枠で囲むノーツ (Pattern で間違えたとき)。レーンごとに、時刻 t までに始まった最後のノーツを囲む。
-  // ok が無いものは間違いのもとになった入力 (赤い点線の枠)、ok のものは正しく押せた入力 (緑の枠)。
+  // ok が無いものは間違いのもとになった入力 (赤い点線の枠)、ok のものは正しく押せた入力 (ノーツと同じ色の影)。
   // お手本の欄の印と同じ見た目にして、上と下の対応が分かるようにする
   frames: ReadonlyArray<{ laneId: string; t: number; ok?: boolean }> | null = null,
   // 青く塗る時間の範囲 (Pattern のジャリで、制限時間に収まる範囲。この中の入力は間に合っている)。
@@ -373,7 +373,8 @@ function drawTimeline(
         const startMarkerTop    = Math.max(startMarkerBottom - TICK_H, HEADER_H);
         if (startMarkerBottom > startMarkerTop) {
           ctx.fillStyle = color; ctx.fillRect(lx, startMarkerTop, lw, startMarkerBottom - startMarkerTop);
-          // Pattern で間違えたとき: 間違いのもとになったノーツは赤い点線の枠、正しく押せたノーツは緑の枠で囲む
+          // Pattern で間違えたとき: 間違いのもとになったノーツは赤い点線の枠で囲み、正しく押せたノーツは、
+          // ノーツと同じ色の影を付けて光らせる (お手本の欄の印と同じ見た目)
           // (検知の時刻のずれを見込んで、少し後に始まったものまで含める。両方に当たるときは赤を優先する)
           const hitBy = (f: { laneId: string; t: number }) => f.laneId === lane.id && span.start <= f.t + FRAME_SLACK_MS
             && (si + 1 >= spans.length || spans[si + 1].start > f.t + FRAME_SLACK_MS);
@@ -384,10 +385,10 @@ function drawTimeline(
             ctx.strokeRect(lx - 1, startMarkerTop - 1, lw + 2, startMarkerBottom - startMarkerTop + 2);
             ctx.setLineDash([]);
           } else if (frame) {
-            ctx.globalAlpha = 0.85;
-            ctx.strokeStyle = "#4ade80"; ctx.lineWidth = 2;
-            ctx.strokeRect(lx - 1, startMarkerTop - 1, lw + 2, startMarkerBottom - startMarkerTop + 2);
-            ctx.globalAlpha = 1.0;
+            // 影を出すために、下端の帯を同じ色で塗り直す
+            ctx.shadowColor = color; ctx.shadowBlur = 8;
+            ctx.fillRect(lx, startMarkerTop, lw, startMarkerBottom - startMarkerTop);
+            ctx.shadowColor = "transparent"; ctx.shadowBlur = 0;
           }
         }
       }
