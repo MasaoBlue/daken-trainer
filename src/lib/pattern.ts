@@ -45,6 +45,8 @@ export interface PatternSettings {
   // jari: 制限時間の決め方。ms = 直接選ぶ (jariLimit) / note = BPM と刻み (jariNoteDiv) から計算する。
   // 切り替えても前の値が残るよう、両方持つ。エンジンには、計算した結果を jariLimit に入れた設定を渡す (resolveJariLimitMs)
   jariLimitBy: PatternJariLimitBy;
+  // jari: 譜面の見え方。static = 止めたまま (入力できたノーツを薄くする) / scroll = 入力した段を消して、上の段を下ろす
+  jariView: PatternJariView;
   jariNoteDiv: number;   // jari: 刻み (n分)。BPM はアプリ全体の設定を使う
   // jari: 譜面が出てから 1 個目を入力するまでの猶予 (ms)。0 = 制限なし。
   // 過ぎても間違いにはせず、そこから jariLimit の時間を数え始める (1 個目を入力したのと同じ扱い)
@@ -76,6 +78,8 @@ export const PATTERN_JARI_COUNTS: ReadonlyArray<number> = [3, 4, 5, 6, 7, 8, 9, 
 // 0 は制限なし
 export const PATTERN_JARI_LIMITS: ReadonlyArray<number> = [0, 100, 150, 200, 300, 400, 500, 700, 1000, 1500, 2000];
 export type PatternJariLimitBy = "ms" | "note";
+export type PatternJariView = "static" | "scroll";
+export const PATTERN_JARI_VIEWS: ReadonlyArray<PatternJariView> = ["static", "scroll"];
 export const PATTERN_JARI_LIMIT_BYS: ReadonlyArray<PatternJariLimitBy> = ["ms", "note"];
 export const PATTERN_JARI_NOTE_DIVS: ReadonlyArray<number> = [8, 12, 16, 24, 32, 48, 64];
 // jari の制限時間 (ms)。刻みで決めるときは、その BPM・刻みでの、ノーツの数ぶんの長さ (間隔 × ノーツの数)。
@@ -105,7 +109,7 @@ export const PATTERN_TRILL_REPEATS: ReadonlyArray<number> = [1, 2, 3, 4, 6, 8, 1
 export const PATTERN_TRILL_MAX_KEYS = 7;
 
 export const PATTERN_DEFAULTS: PatternSettings = {
-  kind: "jari", sightCount: 7, sightSets: 0, jariCount: 7, jariLimit: 0, jariLimitBy: "ms", jariNoteDiv: 16, jariStartLimit: 0, jariRetryMs: 700, streamCount: 20, visible: 3, pitch: 20, chordGap: 0, chordRepeat: true, missEnds: true, includeScr: false, chordSizes: [2],
+  kind: "jari", sightCount: 7, sightSets: 0, jariCount: 7, jariLimit: 0, jariLimitBy: "ms", jariNoteDiv: 16, jariView: "static", jariStartLimit: 0, jariRetryMs: 700, streamCount: 20, visible: 3, pitch: 20, chordGap: 0, chordRepeat: true, missEnds: true, includeScr: false, chordSizes: [2],
   classic: "stairs", classicDir: "up", adjacentCount: 2,
   trillA: [1], trillB: [1], trillRepeat: 4, trillAdjacent: true,
 };
@@ -149,6 +153,7 @@ export function normalizePatternSettings(raw: Partial<PatternSettings> | undefin
     jariLimit: pick(raw?.jariLimit, PATTERN_JARI_LIMITS, d.jariLimit),
     jariLimitBy: pick(raw?.jariLimitBy, PATTERN_JARI_LIMIT_BYS, d.jariLimitBy),
     jariNoteDiv: pick(raw?.jariNoteDiv, PATTERN_JARI_NOTE_DIVS, d.jariNoteDiv),
+    jariView: pick(raw?.jariView, PATTERN_JARI_VIEWS, d.jariView),
     jariStartLimit: pick(raw?.jariStartLimit, PATTERN_JARI_START_LIMITS, d.jariStartLimit),
     jariRetryMs: pick(raw?.jariRetryMs, PATTERN_JARI_RETRIES, d.jariRetryMs),
     streamCount: pick(raw?.streamCount, PATTERN_STREAM_COUNTS, d.streamCount),
@@ -572,9 +577,8 @@ export class PatternEngine {
   }
 
   // 譜面を止めたまま出すか: 入力した段を消して上の段を下ろすのではなく、譜面をその場に置いたまま、
-  // 入力できたノーツを薄くする (間違えたときも、譜面の形がそのまま残る)。今は jari だけ。
-  // 見え方を切り替えるときは、ここを変える
-  get staticView() { return this.settings.kind === "jari"; }
+  // 入力できたノーツを薄くする (間違えたときも、譜面の形がそのまま残る)。jari で、設定が「止める」のときだけ
+  get staticView() { return this.settings.kind === "jari" && this.settings.jariView === "static"; }
   // 譜面を 1 回分ずつ出すか (jari はいつも、sight は回数を決めたときだけ)。それ以外は段を途切れずに出す
   private get chunked() { return this.settings.kind === "jari" || (this.settings.kind === "sight" && !this.infinite); }
   // 目標の量 (sight は譜面の回数、ほかは段数)。0 は無限

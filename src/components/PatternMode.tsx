@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils";
 import { emphasize } from "@/lib/emphasize";
 import type { TFn, TextKey } from "@/lib/i18n";
 import {
-  CLASSIC_DIRS, CLASSIC_IDS, PATTERN_ADJACENT_COUNTS, PATTERN_JARI_COUNTS, PATTERN_JARI_LIMITS, PATTERN_JARI_LIMIT_BYS, PATTERN_JARI_NOTE_DIVS, resolveJariLimitMs, PATTERN_JARI_RETRIES, PATTERN_JARI_START_LIMITS, patternIsSets, patternSetSize, PATTERN_CHORD_SIZES, PATTERN_KINDS_SHOWN, PATTERN_SIGHT_COUNTS,
+  CLASSIC_DIRS, CLASSIC_IDS, PATTERN_ADJACENT_COUNTS, PATTERN_JARI_COUNTS, PATTERN_JARI_LIMITS, PATTERN_JARI_LIMIT_BYS, PATTERN_JARI_NOTE_DIVS, PATTERN_JARI_VIEWS, resolveJariLimitMs, PATTERN_JARI_RETRIES, PATTERN_JARI_START_LIMITS, patternIsSets, patternSetSize, PATTERN_CHORD_SIZES, PATTERN_KINDS_SHOWN, PATTERN_SIGHT_COUNTS,
   PATTERN_CHORD_GAPS, PATTERN_PITCHES, PATTERN_TRILL_KEYS, PATTERN_TRILL_REPEATS, PATTERN_SIGHT_SETS, PATTERN_STREAM_COUNTS, PATTERN_VISIBLES, classicHasDir, patternGoal, trillPairs,
   type ClassicDir, type ClassicId, type PatternEngine, type PatternKind, type PatternMissKind, type PatternSettings,
 } from "@/lib/pattern";
@@ -188,9 +188,9 @@ export default function PatternMode({
         {PATTERN_KINDS_SHOWN.length > 1
           && row(t("patKind"), smallSelect(settings.kind, PATTERN_KINDS_SHOWN, k => t(KIND_LABELS[k]), kind => set({ kind }), "w-[96px]"))}
 
-        {/* 種類ごとの設定。行数は設定で変わるので、一番多いときの高さで固定する (ジャリ = 9 行で 248px。トリルも 9 行)。
+        {/* 種類ごとの設定。行数は設定で変わるので、一番多いときの高さで固定する (ジャリ = 10 行で 276px。トリルは 9 行)。
             行が多いので、1 行の高さは 24px に詰める */}
-        <div className="h-[248px] flex flex-col gap-1">
+        <div className="h-[276px] flex flex-col gap-1">
           {settings.kind === "sight" && row(t("patNotes"), (
             <Segmented
               options={PATTERN_SIGHT_COUNTS} value={settings.sightCount} disabled={locked}
@@ -343,6 +343,18 @@ export default function PatternMode({
             smallSelect(settings.streamCount, PATTERN_STREAM_COUNTS, countLabel, streamCount => set({ streamCount })))}
           {stream && row(t("patVisible"),
             smallSelect(settings.visible, PATTERN_VISIBLES, n => String(n), visible => set({ visible })))}
+          {/* ジャリの譜面の見え方: 止める = 譜面をその場に置いたまま / 流す = 入力した段を消して上の段を下ろす */}
+          {settings.kind === "jari" && (
+            <div title={t("patJariViewHint")}>
+              {row(t("patJariView"), (
+                <Segmented
+                  options={PATTERN_JARI_VIEWS} value={settings.jariView} disabled={locked}
+                  label={v => t(v === "static" ? "patJariViewStatic" : "patJariViewScroll")}
+                  onChange={(jariView) => set({ jariView })} className="w-[84px]"
+                />
+              ))}
+            </div>
+          )}
           {/* お手本の段と段の間隔。広いと見分けやすく、詰めると読みにくい */}
           {row(t("patPitch"),
             smallSelect(settings.pitch, PATTERN_PITCHES, n => `${n}px`, pitch => set({ pitch })))}

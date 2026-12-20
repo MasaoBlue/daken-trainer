@@ -76,7 +76,7 @@ pub fn default_config() -> Value {
             "challenge": {},
             "constant": { "thresholdRatio": 0.20, "toleranceBy": "ratio", "toleranceMs": 10, "noteDivision": 16, "targetCount": 10 },
             "sustain": { "limitBy": "ms", "noteDivision": 16, "limitMs": 150, "targetCount": null },
-            "pattern": { "kind": "jari", "sightCount": 7, "sightSets": 0, "jariCount": 7, "jariLimit": 0, "jariLimitBy": "ms", "jariNoteDiv": 16,"jariStartLimit": 0, "jariRetryMs": 700, "streamCount": 20, "visible": 3, "pitch": 20, "chordGap": 0, "chordRepeat": true, "missEnds": true, "includeScr": false, "chordSizes": [2], "classic": "stairs", "classicDir": "up", "adjacentCount": 2, "trillA": [1], "trillB": [1], "trillRepeat": 4, "trillAdjacent": true },
+            "pattern": { "kind": "jari", "sightCount": 7, "sightSets": 0, "jariCount": 7, "jariLimit": 0, "jariLimitBy": "ms", "jariNoteDiv": 16, "jariView": "static", "jariStartLimit": 0, "jariRetryMs": 700, "streamCount": 20, "visible": 3, "pitch": 20, "chordGap": 0, "chordRepeat": true, "missEnds": true, "includeScr": false, "chordSizes": [2], "classic": "stairs", "classicDir": "up", "adjacentCount": 2, "trillA": [1], "trillB": [1], "trillRepeat": 4, "trillAdjacent": true },
             "video": { "on": false, "url": "", "startSec": 0, "endSec": 30, "offsetMs": 0 },
             "drill": {}
         }
