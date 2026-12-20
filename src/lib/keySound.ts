@@ -8,11 +8,12 @@
 
 import type { TextKey } from "./i18n";
 
-// off = 鳴らさない / piano・marimba = 鍵盤ごとに音の高さが違う / shaker・beep・wood = どの鍵盤も同じ音
-export const KEY_SOUNDS = ["off", "piano", "marimba", "shaker", "beep", "wood"] as const;
+// off = 鳴らさない / piano・pianoC・marimba = 鍵盤ごとに音の高さが違う / shaker・beep・wood = どの鍵盤も同じ音
+// (piano はファ〜シ、pianoC はド〜シ。設定ファイルに残る名前なので、piano はそのままにしてある)
+export const KEY_SOUNDS = ["off", "piano", "pianoC", "marimba", "shaker", "beep", "wood"] as const;
 export type KeySoundId = (typeof KEY_SOUNDS)[number];
 export const KEY_SOUND_LABELS: Record<KeySoundId, TextKey> = {
-  off: "keySoundOff", piano: "keySoundPiano", marimba: "keySoundMarimba",
+  off: "keySoundOff", piano: "keySoundPiano", pianoC: "keySoundPianoC", marimba: "keySoundMarimba",
   shaker: "keySoundShaker", beep: "keySoundBeep", wood: "keySoundWood",
 };
 export const normalizeKeySound = (raw: unknown): KeySoundId =>
@@ -24,11 +25,15 @@ export const KEY_SOUND_LANES = ["KEY1", "KEY2", "KEY3", "KEY4", "KEY5", "KEY6", 
 const NOTE_HZ: Record<string, number> = {
   KEY1: 349.23, KEY2: 369.99, KEY3: 392.00, KEY4: 415.30, KEY5: 440.00, KEY6: 466.16, KEY7: 493.88,
 };
+// ド〜シ: 1〜7 鍵に、白鍵のド・レ・ミ・ファ・ソ・ラ・シを順に割り当てる (真ん中のドから)
+const NOTE_HZ_C: Record<string, number> = {
+  KEY1: 261.63, KEY2: 293.66, KEY3: 329.63, KEY4: 349.23, KEY5: 392.00, KEY6: 440.00, KEY7: 493.88,
+};
 // 鍵盤ごとに音の高さが違う種類
-const PITCHED: ReadonlySet<KeySoundId> = new Set<KeySoundId>(["piano", "marimba"]);
+const PITCHED: ReadonlySet<KeySoundId> = new Set<KeySoundId>(["piano", "pianoC", "marimba"]);
 // 音が消えるまでの長さ (秒)。先に作っておく波形の長さになる
 const LENGTH_SEC: Record<Exclude<KeySoundId, "off">, number> = {
-  piano: 1.0, marimba: 0.4, shaker: 0.3, beep: 0.12, wood: 0.1,
+  piano: 1.0, pianoC: 1.0, marimba: 0.4, shaker: 0.3, beep: 0.12, wood: 0.1,
 };
 
 // 全体の音量
@@ -149,8 +154,9 @@ function wood(ac: BaseAudioContext, out: AudioNode, t: number) {
 
 // 時刻 t に、その種類の音を 1 回ぶん組み立てる
 function build(ac: BaseAudioContext, out: AudioNode, t: number, id: Exclude<KeySoundId, "off">, laneId: string) {
-  const hz = NOTE_HZ[laneId] ?? NOTE_HZ.KEY1;
-  if (id === "piano") piano(ac, out, t, hz);
+  const scale = id === "pianoC" ? NOTE_HZ_C : NOTE_HZ;
+  const hz = scale[laneId] ?? scale.KEY1;
+  if (id === "piano" || id === "pianoC") piano(ac, out, t, hz);
   else if (id === "marimba") marimba(ac, out, t, hz);
   else if (id === "shaker") shaker(ac, out, t);
   else if (id === "beep") beep(ac, out, t);
