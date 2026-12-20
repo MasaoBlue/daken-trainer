@@ -8,12 +8,12 @@
 
 import type { TextKey } from "./i18n";
 
-// off = 鳴らさない / piano・marimba = 鍵盤ごとに音の高さが違う / shaker・beep = どの鍵盤も同じ音
-// (piano はド〜シ、marimba はファ〜シ)
-export const KEY_SOUNDS = ["off", "piano", "marimba", "shaker", "beep"] as const;
+// off = 鳴らさない / piano・marimba・glocken・harp = 鍵盤ごとに音の高さが違う / shaker・beep = どの鍵盤も同じ音
+// (marimba はファ〜シ、ほかはド〜シ)
+export const KEY_SOUNDS = ["off", "piano", "marimba", "glocken", "harp", "shaker", "beep"] as const;
 export type KeySoundId = (typeof KEY_SOUNDS)[number];
 export const KEY_SOUND_LABELS: Record<KeySoundId, TextKey> = {
-  off: "keySoundOff", piano: "keySoundPiano", marimba: "keySoundMarimba",
+  off: "keySoundOff", piano: "keySoundPiano", marimba: "keySoundMarimba", glocken: "keySoundGlocken", harp: "keySoundHarp",
   shaker: "keySoundShaker", beep: "keySoundBeep",
 };
 // (ド〜シのピアノは、前は pianoC という名前だった。設定ファイルにその名前が残っていたら piano として読む)
@@ -26,15 +26,15 @@ export const KEY_SOUND_LANES = ["KEY1", "KEY2", "KEY3", "KEY4", "KEY5", "KEY6", 
 const NOTE_HZ: Record<string, number> = {
   KEY1: 349.23, KEY2: 369.99, KEY3: 392.00, KEY4: 415.30, KEY5: 440.00, KEY6: 466.16, KEY7: 493.88,
 };
-// ピアノ: ド〜シ。1〜7 鍵に、白鍵のド・レ・ミ・ファ・ソ・ラ・シを順に割り当てる (真ん中のドから)
+// ピアノ・鉄琴・ハープ: ド〜シ。1〜7 鍵に、白鍵のド・レ・ミ・ファ・ソ・ラ・シを順に割り当てる (真ん中のドから)
 const NOTE_HZ_C: Record<string, number> = {
   KEY1: 261.63, KEY2: 293.66, KEY3: 329.63, KEY4: 349.23, KEY5: 392.00, KEY6: 440.00, KEY7: 493.88,
 };
 // 鍵盤ごとに音の高さが違う種類
-const PITCHED: ReadonlySet<KeySoundId> = new Set<KeySoundId>(["piano", "marimba"]);
+const PITCHED: ReadonlySet<KeySoundId> = new Set<KeySoundId>(["piano", "marimba", "glocken", "harp"]);
 // 音が消えるまでの長さ (秒)。先に作っておく波形の長さになる
 const LENGTH_SEC: Record<Exclude<KeySoundId, "off">, number> = {
-  piano: 1.0, marimba: 0.4, shaker: 0.3, beep: 0.12,
+  piano: 1.0, marimba: 0.4, glocken: 1.2, harp: 0.9, shaker: 0.3, beep: 0.12,
 };
 
 // 全体の音量 (設定の音量が最大のとき)
@@ -124,6 +124,33 @@ function marimba(ac: BaseAudioContext, out: AudioNode, t: number, hz: number) {
   tone(ac, envelope(ac, out, t, 0.12, 0.06), t, f * 4, 0.06);
 }
 
+// 鉄琴: 金属の板を硬いばちで叩いた音。ピアノより 2 オクターブ高い。
+// 金属の板は倍音が整数倍にならない (およそ 2.76 倍、5.4 倍) ので、その高さの音を重ねて金属らしくする。
+// 基音は長く響き、高い音ほどすぐ消える
+function glocken(ac: BaseAudioContext, out: AudioNode, t: number, hz: number) {
+  const f = hz * 4;
+  tone(ac, envelope(ac, out, t, 0.32, 1.0, 0.001), t, f, 1.0);
+  tone(ac, envelope(ac, out, t, 0.14, 0.35, 0.001), t, f * 2.756, 0.35);
+  tone(ac, envelope(ac, out, t, 0.06, 0.12, 0.001), t, f * 5.404, 0.12);
+}
+
+// ハープ: 弦を指ではじいた音。ピアノより 1 オクターブ高い。
+// 丸い音にするため、倍音は少なく小さめにして、はじいた瞬間の明るさもすぐに閉じる
+// (倍音を重ねた音に、閉じていくローパスを掛ける。立ち上がりも少しゆるくする)
+function harp(ac: BaseAudioContext, out: AudioNode, t: number, hz: number) {
+  const f = hz * 2;
+  const lp = ac.createBiquadFilter();
+  lp.type = "lowpass";
+  lp.frequency.setValueAtTime(Math.min(8000, f * 5), t);
+  lp.frequency.exponentialRampToValueAtTime(f * 1.2, t + 0.15);
+  lp.connect(out);
+  [1, 0.3, 0.14, 0.06].forEach((amp, i) => {
+    const k = i + 1;
+    const decay = 0.8 / k;
+    tone(ac, envelope(ac, lp, t, 0.4 * amp, decay, 0.004), t, f * k, decay);
+  });
+}
+
 // ハイハット (設定の名前は shaker): 高い雑音と、金属っぽい高い音の重なり。閉じたハイハットの「チッ」に近い
 function shaker(ac: BaseAudioContext, out: AudioNode, t: number) {
   const hp = ac.createBiquadFilter();
@@ -152,10 +179,12 @@ function beep(ac: BaseAudioContext, out: AudioNode, t: number) {
 
 // 時刻 t に、その種類の音を 1 回ぶん組み立てる
 function build(ac: BaseAudioContext, out: AudioNode, t: number, id: Exclude<KeySoundId, "off">, laneId: string) {
-  const scale = id === "piano" ? NOTE_HZ_C : NOTE_HZ;
+  const scale = id === "marimba" ? NOTE_HZ : NOTE_HZ_C;
   const hz = scale[laneId] ?? scale.KEY1;
   if (id === "piano") piano(ac, out, t, hz);
   else if (id === "marimba") marimba(ac, out, t, hz);
+  else if (id === "glocken") glocken(ac, out, t, hz);
+  else if (id === "harp") harp(ac, out, t, hz);
   else if (id === "shaker") shaker(ac, out, t);
   else beep(ac, out, t);
 }

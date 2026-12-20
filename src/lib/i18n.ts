@@ -220,6 +220,8 @@ const ja = {
   keySoundOff: "なし",
   keySoundPiano: "ピアノ",
   keySoundMarimba: "マリンバ",
+  keySoundGlocken: "鉄琴",
+  keySoundHarp: "ハープ",
   keySoundShaker: "ハイハット",
   keySoundBeep: "ピー",
   // キー音: スクラッチと鍵盤を動かしたときの音
@@ -494,6 +496,8 @@ const en: Record<TextKey, string> = {
   keySoundOff: "Off",
   keySoundPiano: "Piano",
   keySoundMarimba: "Marimba",
+  keySoundGlocken: "Glockenspiel",
+  keySoundHarp: "Harp",
   keySoundShaker: "Hi-hat",
   keySoundBeep: "Beep",
   soundKeys: "Key sounds",
