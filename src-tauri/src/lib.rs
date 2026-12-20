@@ -994,8 +994,8 @@ fn play_scratch_sound(dir: i8) {
     let vol = sound_volume();
     let msg = match st.clap {
         1 => AudioMsg::Clap { speed: 1.0, vol },
-        // 再生の速さを変えて、押しを高く、引きを低くする
-        2 => AudioMsg::Clap { speed: if dir > 0 { 1.2 } else { 0.84 }, vol },
+        // 押しは元のクラップのまま。引きだけ、再生の速さを上げて高くする (1.2 = およそ 3 半音上)
+        2 => AudioMsg::Clap { speed: if dir > 0 { 1.0 } else { 1.2 }, vol },
         _ => {
             if st.sounds.is_empty() {
                 return;

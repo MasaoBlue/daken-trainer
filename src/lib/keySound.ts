@@ -65,7 +65,7 @@ export function setKeySoundVolume(v: number) {
   if (master) master.gain.value = MASTER_GAIN * volume;
 }
 
-// 「シャン」などに使う雑音 (0.5 秒ぶん)。サンプリング周波数ごとに 1 つ作って使い回す
+// 「ハイハット」に使う雑音 (0.5 秒ぶん)。サンプリング周波数ごとに 1 つ作って使い回す
 const noiseBuffers = new Map<number, AudioBuffer>();
 function noiseBuffer(ac: BaseAudioContext): AudioBuffer {
   let buf = noiseBuffers.get(ac.sampleRate);
@@ -124,7 +124,7 @@ function marimba(ac: BaseAudioContext, out: AudioNode, t: number, hz: number) {
   tone(ac, envelope(ac, out, t, 0.12, 0.06), t, f * 4, 0.06);
 }
 
-// シャン: 高い雑音と、金属っぽい高い音の重なり (タンバリンに近い)
+// ハイハット (設定の名前は shaker): 高い雑音と、金属っぽい高い音の重なり。閉じたハイハットの「チッ」に近い
 function shaker(ac: BaseAudioContext, out: AudioNode, t: number) {
   const hp = ac.createBiquadFilter();
   hp.type = "highpass";
@@ -194,7 +194,7 @@ export const normalizeScratchSound = (raw: unknown, clapOn: unknown): ScratchSou
 export const scratchSoundHasDir = (id: ScratchSoundId) => id.endsWith("Dir");
 
 // Rust 側で鳴らすための、スクラッチの音。clap は 0 = 波形を鳴らす / 1 = クラップ / 2 = 向きで高さの変わるクラップ。
-// sounds は波形 (シャンのときだけ 1 つ返す。クラップは Rust 側の音声ファイルを使うので空)。「なし」は clap = 0 で空
+// sounds は波形 (ハイハットのときだけ 1 つ返す。クラップは Rust 側の音声ファイルを使うので空)。「なし」は clap = 0 で空
 export async function renderScratchSounds(id: ScratchSoundId): Promise<{ clap: number; rate: number; sounds: string[] }> {
   if (id === "off") return { clap: 0, rate: RENDER_RATE, sounds: [] };
   if (id === "clap" || id === "clapDir") return { clap: id === "clap" ? 1 : 2, rate: RENDER_RATE, sounds: [] };
