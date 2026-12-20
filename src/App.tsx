@@ -22,7 +22,7 @@ import "./App.css";
 import type {
   InputEvent, Binding, KeyConfig, KeyConfigs, Channel, Span, LaneDef,
   GridMode, ScrInfo, IntervalEntry, ChallengeState,
-  AppConfig, AppMode, AppRecords, ChallengeRecord, DrillResult, RapidPressResult, ConstantResult,
+  AppConfig, AppMode, VideoSettings, AppRecords, ChallengeRecord, DrillResult, RapidPressResult, ConstantResult,
   ConstantNoteDiv, ConstantSettings, SustainSettings,
   ControllerInfo, ControllerSlot,
 } from "./types";
@@ -30,11 +30,16 @@ import {
   CANVAS_H, HEADER_H, AXIS_TIMEOUT, SCR_INPUT_DEDUP_MS, SCR_RESET_MS,
   CHART_BAR_W, CHART_W, CHART_H, CHART_PAD_L, GREEN_NUM_DEFAULT,
   LANE_DEFS, KEY_DEFS, laneAccentColor, lanesForSide,
-  FREE_TARGET_DIVS, SUSTAIN_DEFAULTS, normalizeSustainSettings, resolveSustainLimitMs, resolveConstantRatio, roundMs, fmtMs,
+  ALL_LANES, chordWindowMs, VIDEO_DEFAULTS, normalizeVideoSettings, FREE_TARGET_DIVS, SUSTAIN_DEFAULTS, normalizeSustainSettings, resolveSustainLimitMs, resolveConstantRatio, roundMs, fmtMs,
   CONSTANT_DEFAULTS, normalizeConstantSettings, CHALLENGE_DURATIONS, CHALLENGE_DURATION_DEFAULT,
   CHART_MAX_MS_OPTIONS, CHART_MAX_MS_DEFAULT,
 } from "./constants";
 import { nearestNoteDiv } from "./lib/noteUtils";
+import {
+  KEY_SOUNDS, KEY_SOUND_LABELS, KEY_SOUND_LANES, SCRATCH_SOUNDS, SCRATCH_SOUND_LABELS, normalizeKeySound, normalizeScratchSound,
+  playKeySound, prepareKeySound, renderKeySounds, renderScratchSounds, scratchSoundHasDir, setKeySoundVolume,
+  type KeySoundId, type ScratchSoundId,
+} from "./lib/keySound";
 import { readConfig, writeConfig } from "./lib/storage";
 import { detectLang, makeT, type Lang, type TextKey } from "./lib/i18n";
 import { Segmented } from "@/components/ui/segmented";
@@ -45,7 +50,20 @@ import { emphasize } from "@/lib/emphasize";
 import ConstantMode from "./components/ConstantMode";
 import SustainMode from "./components/SustainMode";
 import { ModeSelect } from "./components/ModeSelect";
+import PatternMode from "./components/PatternMode";
+import PatternChart from "./components/PatternChart";
+import VideoPanel, { VIDEO_W } from "./components/VideoPanel";
+import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
+import { PatternEngine, PATTERN_DEFAULTS, PATTERN_FREEZE_DELAY_MS, normalizePatternSettings, type PatternAttempt, type PatternBand, type PatternFail, type PatternMissKind, type PatternSettings } from "./lib/pattern";
+import { drawPatternGuide, patternBandH } from "./lib/patternDraw";
 import { InputMonitor } from "./components/InputMonitor";
+
+// 「動画と見比べる」を画面に出すか。いったん外してある (コードは残す)。
+// 設定ファイルで on になっていても、ここが false の間は動画の欄を出さない
+const VIDEO_COMPARE_SHOWN: boolean = false;
+
+// グラフの対象の「全レーン」を選択肢に出すか。いったん外してある (コードは残す)
+const ALL_LANES_SHOWN: boolean = false;
 
 // リポジトリの URL (About に出す) と、起動時の更新の確認
 import { REPO_URL, checkUpdate, type UpdateInfo } from "./lib/update";
@@ -182,6 +200,23 @@ function firstSpanFrom(spans: Span[], t: number): number {
   return lo;
 }
 
+// スタートボタン + スクラッチでお手本を動かすとき、1 段動かす間隔
+const PATTERN_SCROLL_STEP_MS = 70;
+// スタートボタンの割り当て欄を、キー設定に出すか。v1.1.0 では画面から外してある (コードは残す)。
+// 割り当てが無ければ、スタートボタン + スクラッチの操作も働かない
+const SHOW_START_BIND = false;
+
+// Pattern で間違えて入力履歴を止めるとき、最後の入力のノーツが見出しのすぐ下で切れないよう、
+// 少なくともこの高さ (px) ぶんは進めてから止める
+const PATTERN_FREEZE_MIN_PX = 28;
+// 赤い枠で囲むノーツを探すとき、指定の時刻よりこの時間だけ後に始まったノーツまで含める
+const FRAME_SLACK_MS = 30;
+
+// 入力履歴で、制限時間に収まる範囲を塗る色 (間に合っている範囲なので、青)
+const TIME_BAND_COLOR = "#60a5fa";
+// 制限時間を過ぎた範囲を塗る色 (判定の FAILED / SLOW と同じ赤)
+const TIME_LATE_COLOR = "#f87171";
+
 function drawTimeline(
   ctx: CanvasRenderingContext2D,
   channels: Channel[],
@@ -199,6 +234,13 @@ function drawTimeline(
   gridSub: 4 | 8 | 16,
   // グラフでマウスを乗せている点に対応する入力 (そのノーツだけを明るく残し、ほかを暗くする)。無ければ null
   mark: { laneId: string; t: number } | null,
+  // 枠で囲むノーツ (Pattern で間違えたとき)。レーンごとに、時刻 t までに始まった最後のノーツを囲む。
+  // ok が無いものは間違いのもとになった入力 (赤い点線の枠)、ok のものは正しく押せた入力 (ノーツと同じ色の影)。
+  // お手本の欄の印と同じ見た目にして、上と下の対応が分かるようにする
+  frames: ReadonlyArray<{ laneId: string; t: number; ok?: boolean }> | null = null,
+  // 青く塗る時間の範囲 (Pattern のジャリで、制限時間に収まる範囲。この中の入力は間に合っている)。
+  // end があれば、to〜end を赤く塗る (間に合わなかった範囲)。overMs があれば、遅れた時間を数字で出す
+  bands: ReadonlyArray<PatternBand> | null = null,
 ) {
   ctx.clearRect(0, 0, width, CANVAS_H);
   ctx.fillStyle = "#111";
@@ -209,6 +251,34 @@ function drawTimeline(
   const BODY_BOTTOM = CANVAS_H - 1;
   const msPerPx = timeWindow / (BODY_BOTTOM - HEADER_H);
   const tToY = (t: number) => HEADER_H + (viewNowMs - t) / msPerPx;
+
+  // 制限時間に収まる範囲: ノーツより先に、レーンの背景として薄い青で塗る。
+  // まだ来ていない時刻の分は、画面の外なので出ない
+  if (bands) {
+    ctx.fillStyle = TIME_BAND_COLOR;
+    for (const b of bands) {
+      const yTo = tToY(b.to);
+      const top = Math.max(HEADER_H, yTo);
+      const bottom = Math.min(BODY_BOTTOM, tToY(b.from));
+      // 間に合わなかった範囲 (制限時間が切れてから、挑戦が終わるまで) は赤
+      // b.end は最後の入力の時刻 (= そのノーツの下端)。ノーツは下端から上へ描くので、
+      // そのノーツの下端の帯が赤い範囲に入るよう、上へ少し広げる
+      if (b.end !== undefined) {
+        const lateTop = Math.max(HEADER_H, tToY(b.end) - 9);
+        const lateBottom = Math.min(BODY_BOTTOM, yTo);
+        if (lateBottom > lateTop) {
+          ctx.fillStyle = TIME_LATE_COLOR;
+          ctx.globalAlpha = 0.18;
+          ctx.fillRect(0, lateTop, width, lateBottom - lateTop);
+          ctx.fillStyle = TIME_BAND_COLOR;
+        }
+      }
+      if (bottom <= top) continue;
+      ctx.globalAlpha = 0.16;
+      ctx.fillRect(0, top, width, bottom - top);
+    }
+    ctx.globalAlpha = 1.0;
+  }
 
   let xOffset = 0;
   for (const lane of laneDefs) {
@@ -307,6 +377,23 @@ function drawTimeline(
         const startMarkerTop    = Math.max(startMarkerBottom - TICK_H, HEADER_H);
         if (startMarkerBottom > startMarkerTop) {
           ctx.fillStyle = color; ctx.fillRect(lx, startMarkerTop, lw, startMarkerBottom - startMarkerTop);
+          // Pattern で間違えたとき: 間違いのもとになったノーツは赤い点線の枠で囲み、正しく押せたノーツは、
+          // ノーツと同じ色の影を付けて光らせる (お手本の欄の印と同じ見た目)
+          // (検知の時刻のずれを見込んで、少し後に始まったものまで含める。両方に当たるときは赤を優先する)
+          const hitBy = (f: { laneId: string; t: number }) => f.laneId === lane.id && span.start <= f.t + FRAME_SLACK_MS
+            && (si + 1 >= spans.length || spans[si + 1].start > f.t + FRAME_SLACK_MS);
+          const frame = frames ? frames.find(f => !f.ok && hitBy(f)) ?? frames.find(f => f.ok && hitBy(f)) : undefined;
+          if (frame && !frame.ok) {
+            ctx.strokeStyle = "#f87171"; ctx.lineWidth = 2;
+            ctx.setLineDash([2, 2]);
+            ctx.strokeRect(lx - 1, startMarkerTop - 1, lw + 2, startMarkerBottom - startMarkerTop + 2);
+            ctx.setLineDash([]);
+          } else if (frame) {
+            // 影を出すために、下端の帯を同じ色で塗り直す
+            ctx.shadowColor = color; ctx.shadowBlur = 8;
+            ctx.fillRect(lx, startMarkerTop, lw, startMarkerBottom - startMarkerTop);
+            ctx.shadowColor = "transparent"; ctx.shadowBlur = 0;
+          }
         }
       }
       if (span.end !== null) {
@@ -397,6 +484,31 @@ function drawTimeline(
   }
   ctx.restore();
 
+  // 制限時間を過ぎてから押し切ったとき: 遅れた時間を、スクラッチのレーンに数字で出す (ノーツの上に重ねて描く)。
+  // 赤い範囲に収まる高さがあればその中に、無ければ制限時間の線のすぐ下に置く
+  if (bands) {
+    let scrX = 0;
+    for (const lane of laneDefs) { if (lane.id === "SCR") break; scrX += lane.w; }
+    const scrW = laneDefs.find(l => l.id === "SCR")?.w ?? 0;
+    ctx.font = "bold 12px monospace";
+    ctx.textAlign = "center";
+    for (const b of bands) {
+      if (b.overMs === undefined || b.end === undefined) continue;
+      const yTo = tToY(b.to);
+      const yEnd = Math.max(HEADER_H, tToY(b.end));
+      const y = yTo - yEnd >= 18 ? Math.round((yTo + yEnd) / 2) + 4 : Math.round(yTo) + 15;
+      if (y - 12 < HEADER_H || y > BODY_BOTTOM) continue;
+      const text = `+${Math.round(b.overMs)}ms`;
+      const tw = ctx.measureText(text).width;
+      const cx = scrX + scrW / 2;
+      ctx.fillStyle = "rgba(11, 11, 11, 0.8)";
+      ctx.fillRect(Math.round(cx - tw / 2) - 3, y - 12, Math.ceil(tw) + 6, 16);
+      ctx.fillStyle = TIME_LATE_COLOR;
+      ctx.fillText(text, cx, y);
+    }
+    ctx.textAlign = "left";
+  }
+
   // チャレンジ範囲インジケータ（SCRレーンの左端に表示）
   if (challengeRange) {
     const BODY_BOTTOM = CANVAS_H - 1;
@@ -475,6 +587,7 @@ const MODE_DEFS: ReadonlyArray<{ id: AppMode; name: string; desc: TextKey }> = [
   { id: "challenge", name: "Challenge", desc: "modeChallenge" },
   { id: "constant", name: "Constant", desc: "modeConstant" },
   { id: "sustain", name: "Sustain", desc: "modeSustain" },
+  { id: "pattern", name: "Pattern", desc: "modePattern" },
 ];
 
 // 棒グラフの Y軸スケール。画面上は「何を読む軸か」で表記する。
@@ -1004,7 +1117,7 @@ function drawBarChart(
   // 開始の目印
   for (let i = 0; i < count; i++) {
     if (intervals[i].ms !== 0) continue;
-    ctx.fillStyle = laneAccentColor(graphLaneId, intervals[i].dir, side);
+    ctx.fillStyle = laneAccentColor(intervals[i].lanes?.[0] ?? graphLaneId, intervals[i].dir, side);
     ctx.globalAlpha = 0.6;
     ctx.fillRect(Math.round(pointX(i)) - 1, PAD_T, 2, plotH);
     ctx.globalAlpha = 1.0;
@@ -1032,7 +1145,7 @@ function drawBarChart(
   }
   // 鍵盤: 間隔の内訳の線を出すか。Constant のように縦軸を目標のまわりに拡大しているときは、
   // 線が範囲の外に出るので描かない。強調 (keyFocus) は「押下 平均 / 離し 平均」の行に乗せている間
-  const showHold = graphLaneId !== "SCR" && !(scaleMode === "linear" && linMinMs > 0);
+  const showHold = graphLaneId !== "SCR" && graphLaneId !== ALL_LANES && !(scaleMode === "linear" && linMinMs > 0);
   const kFocus = showHold ? keyFocus : null;
   // 主役: 全部をつなぐ線 (強調中は薄くする)
   ctx.strokeStyle = "#707070";
@@ -1080,11 +1193,13 @@ function drawBarChart(
       const { ms, dir } = intervals[i];
       if (ms === 0) continue;
       if (focus !== null && isFocus(dir) !== (pass === 1)) continue;
-      ctx.fillStyle = laneAccentColor(graphLaneId, dir, side);
+      // 全レーンのときは、その入力のレーンの色。同時押しの点は一回り大きくする
+      const entryLanes = intervals[i].lanes;
+      ctx.fillStyle = laneAccentColor(entryLanes?.[0] ?? graphLaneId, dir, side);
       // 鍵盤の内訳の線を強調している間は、間隔の点もグレーの線と同じだけ薄くする
       ctx.globalAlpha = ((focus !== null && pass === 0) || kFocus !== null ? 0.3 : 1.0) * hoverDim;
       ctx.beginPath();
-      ctx.arc(pointX(i), msToY(ms), pointR, 0, Math.PI * 2);
+      ctx.arc(pointX(i), msToY(ms), entryLanes && entryLanes.length > 1 ? pointR + 1.5 : pointR, 0, Math.PI * 2);
       ctx.fill();
     }
   }
@@ -1110,7 +1225,7 @@ function drawBarChart(
   // どの回かが下の軸まで追えるよう、点と同じ色の薄い縦線を先に引く
   if (hovered !== null) {
     const e = intervals[hovered];
-    ctx.fillStyle = laneAccentColor(graphLaneId, e.dir, side);
+    ctx.fillStyle = laneAccentColor(e.lanes?.[0] ?? graphLaneId, e.dir, side);
     ctx.globalAlpha = 0.35;
     ctx.fillRect(Math.round(pointX(hovered) - 0.5), PAD_T, 1, plotH);
     ctx.globalAlpha = 1.0;
@@ -1223,11 +1338,23 @@ export default function App() {
   // 緑数字
   const [_greenNum, setGreenNum] = useState(GREEN_NUM_DEFAULT);
   const greenNumRef = useRef(GREEN_NUM_DEFAULT);
+  // Pattern で間違えてから (またはそのあとの入力から)、入力履歴を止めるまでの時間。
+  // 表示の速さによっては PATTERN_FREEZE_DELAY_MS が数 px にしかならないので、px でも下限を持つ
+  const patternFreezeDelay = () => Math.max(PATTERN_FREEZE_DELAY_MS,
+    PATTERN_FREEZE_MIN_PX * (greenNumRef.current * 1000 / 600) / (CANVAS_H - 1 - HEADER_H));
   const [greenNumText, setGreenNumText] = useState(String(GREEN_NUM_DEFAULT));
 
   // クラップ音 (発火タイミングは handleScrInput の入力判定 1 箇所に集約)
-  const [clapOn, setClapOn] = useState(true);
-  const clapOnRef = useRef(true);
+  // スクラッチを動かしたときの音の種類
+  const [scratchSound, setScratchSound] = useState<ScratchSoundId>("clap");
+  const scratchSoundRef = useRef<ScratchSoundId>("clap");
+  // 種類を選んだ直後か (Rust へ渡し終えたら、その音を 1 回鳴らす)
+  const scratchPreviewRef = useRef(false);
+  // スクラッチと鍵盤の音の音量 (0〜1)
+  const [soundVol, setSoundVol] = useState(1);
+  // 鍵盤を押したときの音の種類 (入力の処理から読むので ref にも持つ)
+  const [keySound, setKeySound] = useState<KeySoundId>("off");
+  const keySoundRef = useRef<KeySoundId>("off");
   // お手本のクラップ: 今のモードの目標の間隔 (BPM × 刻み) でクラップ音を鳴らし、入力が始まったら止める。
   // 鳴らす間隔は描画ループで毎回決める。next = 次に鳴らす時刻 (止めている間は null) /
   // count = 今のひとまとまりで鳴らした回数 (GUIDE_CLAP_COUNT 回鳴らしたら間をあける)
@@ -1413,6 +1540,9 @@ export default function App() {
   const graphLaneDirStatsRef = useRef({ negSum: 0, negN: 0, posSum: 0, posN: 0 });
   // 鍵盤の「押している時間 / 離している時間」の集計 (離した時刻を拾えた入力だけ)
   const graphLaneHoldStatsRef = useRef({ holdSum: 0, gapSum: 0, n: 0 });
+  // 全レーンのとき: 今の 1 回 (同時押しのかたまり) の最初の時刻・含まれるレーン・ずれと、ずれの集計
+  const graphLaneGroupRef = useRef<{ start: number; lanes: string[]; skew: number }>({ start: -Infinity, lanes: [], skew: 0 });
+  const graphLaneSkewRef = useRef({ sum: 0, n: 0, max: 0 });
   // グラフのレーンの鍵盤を最後に離したときの、押していた時間 (ms)。次の押し始めで使って null に戻す
   const graphLaneLastHoldRef = useRef<number | null>(null);
   // 1枚目の方向 (SCR でのみ意味がある。KEY は 0)
@@ -1431,6 +1561,62 @@ export default function App() {
   const constantSettingsRef = useRef<ConstantSettings>(CONSTANT_DEFAULTS);
   // Sustain モードの設定 (間隔の上限 / 目標枚数)。ref は描画ループから読む用
   const [sustainSettings, setSustainSettings] = useState<SustainSettings>(SUSTAIN_DEFAULTS);
+  // Pattern モード: 設定と、進行を持つエンジン (描画ループからも参照するので App が持つ)
+  const [patternSettings, setPatternSettings] = useState<PatternSettings>(PATTERN_DEFAULTS);
+  const patternEngineRef = useRef<PatternEngine | null>(null);
+  if (patternEngineRef.current === null) patternEngineRef.current = new PatternEngine();
+  const patternEngine = patternEngineRef.current;
+  // Pattern: 過去の挑戦を見返しているときの、その回 (engine.history の添字)。見返していなければ null。
+  // ref は描画ループ用で、その回の記録、お手本の欄に添える文、入力履歴を止めている時刻を持つ
+  const [patternHist, setPatternHist] = useState<number | null>(null);
+  // 入力履歴をさかのぼって見ている時刻にあたる挑戦 (engine.history の添字)。さかのぼっていなければ null。
+  // グラフで、その回だけを濃く出すのに使う (履歴の ◀ ▶ で見返しているときと同じ見た目にする)
+  const [patternViewIdx, setPatternViewIdx] = useState<number | null>(null);
+  const patternViewIdxRef = useRef<number | null>(null);
+  const patternHistRef = useRef<{ attempt: PatternAttempt; label: string; viewMs: number } | null>(null);
+  // Pattern で間違えて終わったとき、入力履歴のレーンを止めた「間違えた時刻」(同じ終わりで 2 度止めないため)
+  const patternFrozenAtRef = useRef<number | null>(null);
+  // 「続行」で間違えて入力履歴を止めている間、止め始めたときの「間違えた時刻」(止めていなければ null)。
+  // 同じ譜面を出し直したあとも、次の入力が来るまでは止めたままにする
+  const patternRetryFrozenRef = useRef<number | null>(null);
+  // その間、入力履歴に赤い枠で示す間違い (出し直したあとも、止めている間は出しておく)
+  const patternRetryFailRef = useRef<PatternFail | null>(null);
+  // 失敗の表示を出している間に続けて入力があったとき、入力履歴をこの時刻まで進めてから止め直す
+  const patternFollowUntilRef = useRef<number | null>(null);
+  // スタートボタンを押している間 true (押しながらスクラッチを回すと、Pattern のお手本をさかのぼる)
+  const startHeldRef = useRef(false);
+  const patternScrollAtRef = useRef(-Infinity);
+  // Pattern のお手本を、段の単位でさかのぼる / 進める。入力履歴も、その段を入力した時刻へ一緒に動かす。
+  // to には、今の位置 (入力し終えた段の数) から次の位置を返す関数を渡す
+  const scrollPatternRow = (to: (pos: number) => number) => {
+    const eng = patternEngine;
+    if (eng.phase === "ready" || eng.phase === "countdown") return;
+    const nowMs = performance.now() - startRef.current;
+    const pb = playbackRef.current;
+    const cur = pb.mode === "live" ? nowMs : pb.mode === "playing" ? pb.viewMs + (nowMs - pb.startedAt) : pb.viewMs;
+    const pos = Math.max(0, Math.min(eng.maxRowPos, to(eng.rowPosAt(cur))));
+    if (pausedMaxMsRef.current === null) pausedMaxMsRef.current = nowMs;
+    playbackRef.current = { mode: "paused", viewMs: Math.min(nowMs, eng.timeOfRowPos(pos)), startedAt: 0 };
+    setMode("paused");
+  };
+  // 動画と見比べる (Free)。欄を出している間はウィンドウの幅を広げる
+  const [videoSettings, setVideoSettings] = useState<VideoSettings>(VIDEO_DEFAULTS);
+  const showVideo = VIDEO_COMPARE_SHOWN && appMode === "free" && videoSettings.on;
+  const videoShownRef = useRef(false);
+  useEffect(() => {
+    // 起動時に欄を出さない場合は、ウィンドウの大きさに触らない (手で変えた大きさを保つ)
+    if (!showVideo && !videoShownRef.current) return;
+    videoShownRef.current = showVideo;
+    // アプリの外 (ブラウザー) で開いたときはウィンドウを操作できないので、失敗しても何もしない
+    try {
+      getCurrentWindow().setSize(new LogicalSize(showVideo ? 850 + VIDEO_W + 34 : 850, 930)).catch(() => {});
+    } catch { /* 何もしない */ }
+  }, [showVideo]);
+  // お手本の欄に出す案内 (「入力で開始」)。描画ループから読むので ref にも持つ
+  const patternPromptRef = useRef("");
+  // 間違いの種類の呼び名 (お手本の欄の「MISS」に添える)
+  const patternMissTextRef = useRef<Record<PatternMissKind, string>>({ extra: "", short: "", wrong: "", early: "", late: "" });
+  const patternMissLabelRef = useRef({ clear: "", fail: "", failEnd: "", count: "", okCount: "" });
   const sustainSettingsRef = useRef<SustainSettings>(SUSTAIN_DEFAULTS);
   // 今のモードの目標回数 (Constant / Sustain で回数を選んでいるときだけ。∞ や他のモードは null)。
   // グラフの目印用に描画ループから読むので、描画のたびに最新値を入れる
@@ -1643,8 +1829,15 @@ export default function App() {
         setMetroVol(config.tempo.metronome.vol);
         sideRef.current = config.display.side;
         setSide(config.display.side);
-        clapOnRef.current = config.scratch.clapOn;
-        setClapOn(config.scratch.clapOn);
+        // 既存の設定ファイルには無い項目。未設定なら、クラップ音の ON / OFF (前の設定) から決める
+        scratchSoundRef.current = normalizeScratchSound(config.sound?.scratchSound, config.scratch.clapOn);
+        setScratchSound(scratchSoundRef.current);
+        // 既存の設定ファイルには無い項目。未設定なら最大 (今までと同じ大きさ)
+        const savedVol = config.sound?.volume;
+        if (typeof savedVol === "number" && savedVol >= 0 && savedVol <= 1) setSoundVol(savedVol);
+        // 既存の設定ファイルには無い項目。未設定なら鳴らさない
+        keySoundRef.current = normalizeKeySound(config.sound?.keySound);
+        setKeySound(keySoundRef.current);
         // 既存の設定ファイルには無い項目。未設定なら鳴らさない
         if (config.scratch.guideClapOn === true) {
           guideClapOnRef.current = true;
@@ -1687,6 +1880,8 @@ export default function App() {
         setFreeTargetDiv(savedTarget);
         freeTargetDivRef.current = savedTarget;
         // 旧 config.json には sustain が無いので、その場合は既定値になる
+        setPatternSettings(normalizePatternSettings(config.modes.pattern));
+        setVideoSettings(normalizeVideoSettings(config.modes.video));
         const ss = normalizeSustainSettings(config.modes.sustain);
         setSustainSettings(ss);
         sustainSettingsRef.current = ss;
@@ -1708,7 +1903,7 @@ export default function App() {
 
   // 設定を保存するヘルパー (グループ単位で部分更新)。
   // 例: updateConfig("tempo", { bpm: 200 }) で tempo セクションだけマージ保存。
-  type ConfigSection = "input" | "display" | "tempo" | "scratch" | "modes";
+  type ConfigSection = "input" | "display" | "tempo" | "sound" | "scratch" | "modes";
   const updateConfig = useCallback(<K extends ConfigSection>(
     section: K,
     partial: Partial<AppConfig[K]>,
@@ -1724,6 +1919,71 @@ export default function App() {
     });
   }, []);
 
+  // 鍵盤の音は Rust 側で鳴らすので、「どの入力がどの鍵盤か」を Rust へ伝える。
+  // キー設定、1P / 2P、枠と機器の結び付きが変わるたびに呼ぶ。
+  // 枠が決まっている割り当ては、その枠の機器ごとに 1 件ずつ送る (枠が無ければ、どの機器でもよい)
+  const syncKeyBinds = useCallback(() => {
+    const binds: { source: string; dev: string | null; id: string; lane: number }[] = [];
+    KEY_SOUND_LANES.forEach((laneId, lane) => {
+      const b = keyConfigRef.current[laneId];
+      if (!b) return;
+      if (b.slot === undefined) { binds.push({ source: b.source, dev: null, id: b.id, lane }); return; }
+      for (const [dev, slot] of slotOfDevRef.current) {
+        if (slot === b.slot) binds.push({ source: b.source, dev, id: b.id, lane });
+      }
+    });
+    invoke("set_key_binds", { binds }).catch(() => {});
+  }, []);
+
+  // 今の側 (1P / 2P) の割り当てが変わったら、鍵盤の音の割り当ても送り直す
+  useEffect(() => { syncKeyBinds(); }, [keyConfig, syncKeyBinds]);
+
+  // 鍵盤の音の種類が変わったら、その音の波形を作って Rust へ渡す (「なし」なら空にする)
+  useEffect(() => {
+    let stale = false;
+    renderKeySounds(keySound)
+      .then(({ rate, sounds }) => { if (!stale) invoke("set_key_sound", { rate, sounds }).catch(() => {}); })
+      .catch(() => {});
+    return () => { stale = true; };
+  }, [keySound]);
+
+  // スクラッチの音を 1 回鳴らす (押し引きで高さが変わる種類は、押し → 引きの順に両方)。
+  // 実際に鳴るのと同じ音にするため、Rust 側で鳴らす
+  const previewScratchSound = useCallback(() => {
+    const id = scratchSoundRef.current;
+    if (id === "off") return;
+    invoke("play_scratch_sound", { dir: 1 }).catch(() => {});
+    if (scratchSoundHasDir(id)) setTimeout(() => { invoke("play_scratch_sound", { dir: -1 }).catch(() => {}); }, 220);
+  }, []);
+
+  // スクラッチの音の種類が変わったら、Rust へ渡す (合成する種類は、その波形も)。選んだ直後なら、渡し終えてから 1 回鳴らす
+  useEffect(() => {
+    let stale = false;
+    renderScratchSounds(scratchSound)
+      .then(({ clap, rate, sounds }) => stale ? undefined : invoke("set_scratch_sound", { clap, rate, sounds }))
+      .then(() => {
+        if (stale || !scratchPreviewRef.current) return;
+        scratchPreviewRef.current = false;
+        previewScratchSound();
+      })
+      .catch(() => {});
+    return () => { stale = true; };
+  }, [scratchSound, previewScratchSound]);
+
+  // BPM を変える (Pattern の設定欄にある BPM の入力欄から呼ぶ。右カラムの BPM と同じ値)
+  const applyBpm = useCallback((v: number) => {
+    setBpm(v); bpmRef.current = v;
+    setBpmText(String(v));
+    metroNextBeatRef.current = null;
+    updateConfig("tempo", { bpm: v });
+  }, [updateConfig]);
+
+  // 音量が変わったら、Rust 側で鳴らす音と、試し聞きの音の両方に反映する
+  useEffect(() => {
+    setKeySoundVolume(soundVol);
+    invoke("set_sound_volume", { volume: soundVol }).catch(() => {});
+  }, [soundVol]);
+
   // キー設定と枠を反映する (画面、入力の振り分け、設定ファイル)。cfg は今の側 (1P / 2P) の割り当て。
   // 使われなくなった枠を空にし、枠を今つながっている機器に結び付け直す。
   // save = false のときは、枠の中身が変わった場合 (自動の付け替えなど) だけ保存する
@@ -1737,8 +1997,9 @@ export default function App() {
     setKeyConfig(cfg);
     controllersRef.current = linked.slots;
     slotOfDevRef.current = linked.map;
+    syncKeyBinds();
     if (save || slotsChanged) updateConfig("input", { keyConfig: cfgs, controllers: linked.slots });
-  }, [updateConfig]);
+  }, [updateConfig, syncKeyBinds]);
 
   // つながっているコントローラーの一覧を取り直して、枠を結び付け直す
   const refreshControllers = useCallback(async () => {
@@ -1848,6 +2109,44 @@ export default function App() {
       sustain: { limitBy: s.limitBy, noteDivision: s.noteDiv, limitMs: s.limitMs, targetCount: s.targetCount },
     });
   }, [updateConfig]);
+
+  // Pattern: 新しい譜面が始まったら、止めていた入力履歴のレーンをライブに戻す
+  useEffect(() => {
+    patternEngine.onStart = () => {
+      if (playbackRef.current.mode === "live") return;
+      chartLinkSavedRef.current = null;
+      pausedMaxMsRef.current = null;
+      playbackRef.current = { mode: "live", viewMs: performance.now() - startRef.current, startedAt: 0 };
+      setMode("live");
+    };
+    return () => { patternEngine.onStart = () => {}; };
+  }, [patternEngine]);
+
+  const handlePatternSettingsChange = useCallback((s: PatternSettings) => {
+    setPatternSettings(s);
+    updateConfig("modes", { pattern: s });
+  }, [updateConfig]);
+
+  const handleVideoSettingsChange = useCallback((s: VideoSettings) => {
+    setVideoSettings(s);
+    updateConfig("modes", { video: s });
+  }, [updateConfig]);
+  // 動画と見比べる機能から、レーンの表示を動かす (指定の時刻から再生 / その場で止める) と、今の時刻
+  const appNowMs = useCallback(() => performance.now() - startRef.current, []);
+  const playTimelineFrom = useCallback((ms: number) => {
+    const now = performance.now() - startRef.current;
+    chartLinkSavedRef.current = null;
+    pausedMaxMsRef.current = now;
+    playbackRef.current = { mode: "playing", viewMs: ms, startedAt: now };
+    setMode("playing");
+  }, []);
+  const pauseTimeline = useCallback(() => {
+    const now = performance.now() - startRef.current;
+    const pb = playbackRef.current;
+    if (pb.mode !== "playing") return;
+    playbackRef.current = { mode: "paused", viewMs: pb.viewMs + (now - pb.startedAt), startedAt: 0 };
+    setMode("paused");
+  }, []);
 
   const onScratchReset =useCallback((cb: (finalCount: number, firstDir: number) => void) => {
     scratchResetCallbacks.current.add(cb);
@@ -1986,6 +2285,11 @@ export default function App() {
         refreshControllers();
       }
 
+      // 入力はウィンドウにフォーカスが無くても届くので、フォーカスが無い間の入力は受け付けない
+      // (ほかのアプリを操作している間の入力で、練習が進んだり履歴に残ったりしないように)。
+      // 離した入力だけは通す (押したままほかのアプリへ移って離したとき、押しっぱなしの扱いが残らないように)
+      if (!document.hasFocus() && ev.kind !== "ButtonUp") return;
+
       // 機器の枠の番号を返す。まだ枠に無い機器なら、空いている枠に入れる (slots は入れたあとの枠)。
       // replaced: 今の側の割り当てのうち、これから置き換えるレーン (そのレーンだけが使っている枠は空きとみなす)
       const slotFor = (devKey: string, replaced: (lane: string) => boolean) => {
@@ -2032,6 +2336,8 @@ export default function App() {
         if (!document.hasFocus()) return;
         if (ev.kind === "ButtonUp") return;
         const target = assigningRef.current;
+        // スタートボタンにはボタンだけを割り当てる (軸は受け付けない)
+        if (target === "START" && ev.kind !== "ButtonDown") return;
         // 鍵盤の順番入力の間: ボタンだけを受け付ける (スクラッチの軸は無視)。
         // この順番入力の中で既に使ったボタンも無視する (押し間違いや二重反応で、前のレーンが外れないように)
         const seq = seqRef.current;
@@ -2093,9 +2399,43 @@ export default function App() {
         if (ev.kind !== "ButtonUp") return;
       }
 
+      // スタートボタンは練習の入力にしない。押しているかどうかだけを覚える
+      if (resolved.laneId === "START") {
+        if (ev.kind !== "AxisMove") startHeldRef.current = ev.kind === "ButtonDown";
+        return;
+      }
+      // Pattern: スタートボタンを押しながらスクラッチを回すと、お手本を 1 段ずつさかのぼる / 進める
+      // (↶ で過去へ、↷ で先へ)。回している間、一定の間隔で 1 段ずつ動かす。この間の皿は練習の入力にしない
+      if (startHeldRef.current && appModeRef.current === "pattern" && resolved.laneId === "SCR" && ev.kind === "AxisMove") {
+        if (nowJs - patternScrollAtRef.current >= PATTERN_SCROLL_STEP_MS) {
+          patternScrollAtRef.current = nowJs;
+          const d = resolved.direction === 1 ? 1 : -1;
+          scrollPatternRow(pos => pos + d);
+        }
+        return;
+      }
+
       // 過去を表示している (停止 / 再生) 間に入力が来たら、ライブ表示に戻す。
       // グラフの点に乗せてレーンを一時的に動かしている間も同じ (戻す先の状態も捨てる)
-      if (ev.kind !== "ButtonUp" && playbackRef.current.mode !== "live") {
+      // Pattern の結果を表示している間は戻さない (間違えた瞬間で止めたレーンを、続けて押した入力で流さないため)。
+      // 新しい譜面が始まったときに、エンジンの onStart で戻す。
+      // 「続行」で失敗の表示を出している間も戻さない。その間の入力は、描画ループが入力履歴を
+      // その入力の少しあとまで進めてから止め直す (勢いで押した分も見えるように)。
+      // 同じ譜面を出し直したあとは、次の入力でここを通ってライブに戻る。
+      // 入力があるまで待つ設定で、手を止めたあとの入力 (= やり直しの 1 個目の入力) も、ここでライブに戻す
+      // Pattern で過去の挑戦を見返している間に入力が来たら、見返すのをやめて今の画面に戻す
+      if (ev.kind !== "ButtonUp" && patternHistRef.current !== null) leavePatternHist();
+      const patternMissShown = appModeRef.current === "pattern"
+        && patternEngine.retryView !== null && !patternEngine.resumesOn(nowJs);
+      // ジャリの時間切れのあと、そのまま押し続けている分も同じように入力履歴に出す (結果を表示している間も)
+      const patternOvertime = appModeRef.current === "pattern" && patternEngine.overtimeOn(nowJs);
+      // 間違えて終わったあと、勢いで押した分も同じ (次の挑戦が始まる入力は除く)。最後に押した所まで見えるようにする
+      const patternFailedShown = appModeRef.current === "pattern" && patternEngine.failedAt !== null && !patternEngine.restartsOn(nowJs);
+      if (ev.kind !== "ButtonUp" && (patternMissShown || patternOvertime || patternFailedShown)) {
+        patternFollowUntilRef.current = nowJs + patternFreezeDelay();
+      }
+      if (ev.kind !== "ButtonUp" && playbackRef.current.mode !== "live"
+        && !(appModeRef.current === "pattern" && patternEngine.phase === "done") && !patternMissShown) {
         chartLinkSavedRef.current = null;
         pausedMaxMsRef.current = null;
         playbackRef.current = { mode: "live", viewMs: nowJs, startedAt: 0 };
@@ -2112,7 +2452,34 @@ export default function App() {
       // モード用 callback を更新)。laneId が現 graphLane と一致した入力でのみ
       // 状態更新を行う。
       const handleGraphLaneInput = (laneId: string, dir: number) => {
-        if (laneId !== graphLaneRef.current) return;
+        const all = graphLaneRef.current === ALL_LANES;
+        if (!all && laneId !== graphLaneRef.current) return;
+
+        // 全レーン: 直前の入力とほぼ同時に来た別のレーンの入力は、同じ 1 回 (同時押し) にまとめる。
+        // 間隔は最初の入力の時刻で数え、最後の入力までのずれを別に記録する
+        if (all && graphLaneCountRef.current > 0) {
+          const g = graphLaneGroupRef.current;
+          const ints = graphLaneIntervalsRef.current;
+          const avg = ints.length > 0 ? ints.reduce((s, v) => s + v, 0) / ints.length : null;
+          if (nowJs - g.start <= chordWindowMs(avg) && !g.lanes.includes(laneId)) {
+            const sk = graphLaneSkewRef.current;
+            const skew = roundMs(nowJs - g.start);
+            if (g.lanes.length === 1) sk.n += 1; else sk.sum -= g.skew;
+            sk.sum += skew;
+            sk.max = Math.max(sk.max, skew);
+            g.lanes.push(laneId);
+            g.skew = skew;
+            graphLaneLastEventTimeRef.current = nowJs;
+            const hist = intervalHistoryRef.current;
+            const lastEntry = hist[hist.length - 1];
+            if (lastEntry) intervalHistoryRef.current = [...hist.slice(0, -1), { ...lastEntry, lanes: [...g.lanes], skewMs: skew }];
+            setInputInfo(prev => ({ ...prev, avgSkewMs: roundMs(sk.sum / sk.n), maxSkewMs: sk.max }));
+            return;
+          }
+        }
+        if (all) graphLaneGroupRef.current = { start: nowJs, lanes: [laneId], skew: 0 };
+        // 全レーンのときは、どのレーンの入力かを点に持たせる (点の色とツールチップに使う)
+        const extra = all ? { lanes: [laneId] } : {};
 
         // graphLane の "last event time" は session reset 判定に使うので毎回更新
         const prevInputTime = graphLanePrevTimeRef.current;
@@ -2127,12 +2494,13 @@ export default function App() {
           graphLaneIntervalsRef.current = [];
           graphLaneDirStatsRef.current = { negSum: 0, negN: 0, posSum: 0, posN: 0 };
           graphLaneHoldStatsRef.current = { holdSum: 0, gapSum: 0, n: 0 };
+          graphLaneSkewRef.current = { sum: 0, n: 0, max: 0 };
           if (challengeStateRef.current !== "running") {
-            intervalHistoryRef.current = [{ ms: 0, dir, t: nowJs }];
+            intervalHistoryRef.current = [{ ms: 0, dir, t: nowJs, ...extra }];
             challengeBarStartIdx.current = 0;
             challengeBarEndIdx.current = 0;
           } else {
-            intervalHistoryRef.current = [...intervalHistoryRef.current, { ms: 0, dir, t: nowJs }];
+            intervalHistoryRef.current = [...intervalHistoryRef.current, { ms: 0, dir, t: nowJs, ...extra }];
           }
         }
         graphLaneCountRef.current += 1;
@@ -2160,7 +2528,7 @@ export default function App() {
             ? Math.min(intervalMs, roundMs(prevHoldMs)) : undefined;
           intervalHistoryRef.current = [
             ...intervalHistoryRef.current,
-            holdMs !== undefined ? { ms: intervalMs, dir, holdMs, t: nowJs } : { ms: intervalMs, dir, t: nowJs },
+            holdMs !== undefined ? { ms: intervalMs, dir, holdMs, t: nowJs } : { ms: intervalMs, dir, t: nowJs, ...extra },
           ];
           if (holdMs !== undefined) {
             const hs = graphLaneHoldStatsRef.current;
@@ -2221,6 +2589,8 @@ export default function App() {
           avgPosMs: dirStats.posN > 0 ? roundMs(dirStats.posSum / dirStats.posN) : null,
           avgHoldMs: holdStats.n > 0 ? roundMs(holdStats.holdSum / holdStats.n) : null,
           avgGapMs: holdStats.n > 0 ? roundMs(holdStats.gapSum / holdStats.n) : null,
+          avgSkewMs: graphLaneSkewRef.current.n > 0 ? roundMs(graphLaneSkewRef.current.sum / graphLaneSkewRef.current.n) : null,
+          maxSkewMs: graphLaneSkewRef.current.n > 0 ? graphLaneSkewRef.current.max : null,
         });
         setInputActive(true);
       };
@@ -2249,8 +2619,11 @@ export default function App() {
         if (last && last.end === null) last.end = nowJs;
         ch.spans.push({ start: nowJs, end: null, direction: dir, rustT });
 
-        // === クラップ音 ===
-        if (clapOnRef.current) invoke("play_clap").catch(() => {});
+        // === スクラッチの音 ===
+        // 音の高さは押し引きで変える。1P では反時計回り (dir < 0) が押し、2P では逆
+        if (scratchSoundRef.current !== "off") {
+          invoke("play_scratch_sound", { dir: (dir < 0) === (sideRef.current === "1P") ? 1 : -1 }).catch(() => {});
+        }
 
         // === SCR 専用カウント / セッション管理 ===
         if (scrCountRef.current === 0) {
@@ -2312,8 +2685,13 @@ export default function App() {
           // span push / clap / count は handleScrInput の中で全てまとめて処理する。
           handleScrInput(ch, resolved.direction, ev.t);
         } else {
-          // 鍵盤など SCR 以外: 既存のスパン push ロジック
           const last = ch.spans.at(-1);
+          // === 鍵盤の入力判定 (ここ 1 か所) ===
+          // 押している最中の鍵盤に「押した」が重ねて届いても、新しい入力ではない。ここで打ち切り、
+          // このあとの処理 (入力履歴のノーツ、回数、グラフ、Challenge の連打数、Pattern の判定) には一切流さない。
+          // 皿の handleScrInput と同じ形: 新しい入力かどうかを最初に 1 回だけ決め、ほかはすべてその結果に従う
+          if (resolved.laneId.startsWith("KEY") && last && last.end === null) return;
+          // 鍵盤など SCR 以外: スパンを足す
           if (resolved.kind === "axis" && last && last.end === null && last.direction !== resolved.direction) {
             last.end = nowJs;
             ch.spans.push({ start: nowJs, end: null, rustT: ev.t, direction: resolved.direction });
@@ -2322,7 +2700,9 @@ export default function App() {
           }
         }
         // 鍵盤入力: コールバック通知 + 日別カウント + チャレンジ連打
+        // (上の入力判定を通った、新しい入力だけがここに来る)
         if (resolved.laneId.startsWith("KEY")) {
+          // (鍵盤の音は、入力を検知した瞬間に Rust 側で鳴らしている)
           dailyKeyPressCountRef.current += 1;
           for (const cb of keyDownCallbacks.current) cb(resolved.laneId);
           lastInputEventRef.current = nowJs;
@@ -2355,6 +2735,8 @@ export default function App() {
           for (const cb of anyInputCallbacks.current) cb(resolved.laneId, nowJs);
         }
       } else if (ev.kind === "ButtonUp") {
+        // Pattern: 同時押しの途中で先に押した鍵盤を離したかどうかを、エンジンに伝える
+        if (appModeRef.current === "pattern") patternEngine.onRelease(resolved.laneId, nowJs);
         const ch = getOrCreateChannel(ev.source, resolved.laneId, resolved.kind);
         const last = ch.spans.at(-1);
         if (last && last.end === null) {
@@ -2606,15 +2988,103 @@ export default function App() {
         const activeLane = (challengeStateRef.current === "running" || challengeStateRef.current === "done")
           ? (challengeInputTypeRef.current === "key" ? challengeKeyLabelRef.current : challengeInputTypeRef.current === "scr" ? "SCR" : null)
           : null;
+        const patternOn = appModeRef.current === "pattern";
+        if (patternOn) {
+          patternEngine.tick(nowMs);
+          // 過去の挑戦を見返している間に、入力履歴を動かした (ライブに戻した / 別の時刻へ動かした) ら、見返すのをやめる
+          const hv = patternHistRef.current;
+          if (hv && (playbackRef.current.mode !== "paused" || playbackRef.current.viewMs !== hv.viewMs)) {
+            patternHistRef.current = null;
+            setPatternHist(null);
+          }
+          // 間違えて終わったら、少し待ってから入力履歴のレーンをその位置で止める (何を押したかを見られるように)
+          // 「続行」で間違えたときも、失敗の表示を出している間は同じように止める
+          const retryFail = patternEngine.retryView?.fail ?? null;
+          const failedAt = patternEngine.failedAt ?? retryFail?.at ?? null;
+          if (failedAt !== null && patternFrozenAtRef.current !== failedAt && nowMs >= failedAt + patternFreezeDelay()) {
+            patternFrozenAtRef.current = failedAt;
+            if (retryFail === null) patternRetryFrozenRef.current = null;
+            else if (patternRetryFrozenRef.current === null) patternRetryFrozenRef.current = failedAt;
+            if (playbackRef.current.mode === "live") {
+              pausedMaxMsRef.current = nowMs;
+              playbackRef.current = { mode: "paused", viewMs: nowMs, startedAt: 0 };
+              setMode("paused");
+            }
+          }
+          if (retryFail !== null) patternRetryFailRef.current = retryFail;
+          // 失敗の表示を出している間に続けて入力があった: その入力の少しあとまで進めて、止め直す
+          const followUntil = patternFollowUntilRef.current;
+          if (followUntil !== null) {
+            if ((patternRetryFrozenRef.current !== null || patternEngine.failedAt !== null) && playbackRef.current.mode === "paused") {
+              const v = Math.min(nowMs, followUntil);
+              playbackRef.current = { mode: "paused", viewMs: v, startedAt: 0 };
+              pausedMaxMsRef.current = Math.max(pausedMaxMsRef.current ?? v, v);
+            }
+            if (nowMs >= followUntil) patternFollowUntilRef.current = null;
+          }
+          // 次の入力でライブに戻ったら、止めていた状態を片付ける
+          if (playbackRef.current.mode === "live") {
+            patternRetryFrozenRef.current = null;
+            patternRetryFailRef.current = null;
+          }
+          // 入力履歴をさかのぼっている間 (止めた位置より前を見ている間) は、その時刻にあたる挑戦を調べておく。
+          // 間違えた直後に自動で止めただけの間は、さかのぼっていないので対象にしない
+          let viewIdx: number | null = null;
+          const pausedMax = pausedMaxMsRef.current;
+          if (playbackRef.current.mode !== "live" && patternHistRef.current === null && pausedMax !== null && viewNowMs < pausedMax - 1) {
+            const k = patternEngine.history.findIndex(a => a.endAt >= viewNowMs);
+            if (k >= 0) viewIdx = k;
+          }
+          if (viewIdx !== patternViewIdxRef.current) {
+            patternViewIdxRef.current = viewIdx;
+            setPatternViewIdx(viewIdx);
+          }
+          ctxRef.current.save();
+          ctxRef.current.translate(0, patternBandH(patternEngine));
+        }
         drawTimeline(ctxRef.current, channelsRef.current, viewNowMs, nowMs, pb.mode === "live",
           canvasRef.current.width, gridModeRef.current, bpmRef.current,
           scrSessionsRef.current, orderedLanes,
           greenNumRef.current * 1000 / 600, cRange, activeLane, gridSubRef.current,
           (() => {
             const hi = chartHoverIdxRef.current;
-            const mt = hi !== null ? intervalHistoryRef.current[hi]?.t : undefined;
-            return mt !== undefined ? { laneId: graphLaneRef.current, t: mt } : null;
-          })());
+            const me = hi !== null ? intervalHistoryRef.current[hi] : undefined;
+            const mt = me?.t;
+            return mt !== undefined ? { laneId: me?.lanes?.[0] ?? graphLaneRef.current, t: mt } : null;
+          })(),
+          // Pattern で間違えて終わったとき: 間違いのもとになった入力のノーツを赤い枠で囲む
+          // (足りなかったときは、押せていたレーンのノーツ。それ以外は、余分に押したレーンのノーツ)
+          // 「続行」で間違えて入力履歴を止めている間も同じ (同じ譜面を出し直したあとも、止めている間は出す)
+          (() => {
+            // 過去の挑戦を見返している間は、その回の間違いを出す
+            const f = !patternOn ? null
+              : patternHistRef.current ? patternHistRef.current.attempt.fail
+              : patternEngine.fail ?? patternEngine.retryView?.fail ?? (patternRetryFrozenRef.current !== null ? patternRetryFailRef.current : null);
+            if (!f) return null;
+            return [
+              ...(f.kind === "short" ? f.pressed : f.extra).map(laneId => ({ laneId, t: f.at })),
+              ...(f.ok ?? []).map(o => ({ laneId: o.lane, t: o.at, ok: true })),
+            ];
+          })(),
+          // Pattern のジャリ: 1 個目の入力から制限時間までの範囲を青く塗る
+          // (過去の挑戦を見返している間は、その回の範囲だけ)
+          !patternOn ? null
+            : patternHistRef.current ? (patternHistRef.current.attempt.band ? [patternHistRef.current.attempt.band] : [])
+            : patternEngine.limitBands(nowMs));
+        if (patternOn) {
+          ctxRef.current.restore();
+          ctxRef.current.save();
+          ctxRef.current.beginPath();
+          ctxRef.current.rect(0, 0, canvasRef.current.width, patternBandH(patternEngine));
+          ctxRef.current.clip();
+          // 入力履歴をさかのぼっている間は、その時刻に出ていたお手本を出す
+          drawPatternGuide(ctxRef.current, patternEngine, orderedLanes, canvasRef.current.width, nowMs,
+            // 「続行」で間違えて入力履歴を止めている間は、お手本は過去の表示にせず、今の表示のままにする
+            // (失敗の表示、そのあとは出し直した譜面と時間のバー)。間違えた時刻より前へさかのぼったときは、過去を出す
+            pb.mode === "live" || (patternRetryFrozenRef.current !== null && viewNowMs >= patternRetryFrozenRef.current) ? null : viewNowMs,
+            patternPromptRef.current, patternMissTextRef.current, patternMissLabelRef.current, patternHistRef.current);
+          ctxRef.current.restore();
+        }
       }
       if (chartCtxRef.current && chartCanvasRef.current) {
         const cs = challengeStateRef.current;
@@ -2720,8 +3190,14 @@ export default function App() {
       playbackRef.current = { mode: "paused", viewMs: Math.max(0, viewMs), startedAt: 0 };
       setMode("paused");
     };
+    // Pattern のお手本の欄の上か (お手本が出ているときだけ)
+    const onGuide = (e: MouseEvent) =>
+      appModeRef.current === "pattern" && patternEngine.phase !== "ready" && patternEngine.phase !== "countdown"
+      && e.clientY - canvas.getBoundingClientRect().top < patternBandH(patternEngine);
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
+      // お手本の欄の上では、お手本を 1 段ずつ動かす
+      if (onGuide(e)) { scrollPatternRow(pos => pos + (e.deltaY > 0 ? 1 : -1)); return; }
       const nowMs = performance.now() - startRef.current;
       const pb = playbackRef.current;
       const cur = pb.mode === "live" ? nowMs : pb.mode === "playing" ? pb.viewMs + (nowMs - pb.startedAt) : pb.viewMs;
@@ -2738,6 +3214,9 @@ export default function App() {
       const nowMs = performance.now() - startRef.current;
       const pb = playbackRef.current;
       const cur = pb.mode === "live" ? nowMs : pb.mode === "playing" ? pb.viewMs + (nowMs - pb.startedAt) : pb.viewMs;
+      // レーンをつかめるのは、ノーツの出る範囲だけ (お手本の欄やレーンの見出しでは動かさない)
+      const top = HEADER_H + (appModeRef.current === "pattern" ? patternBandH(patternEngine) : 0);
+      if (e.clientY - canvas.getBoundingClientRect().top < top) return;
       dragRef.current = { startY: e.clientY, startViewMs: cur };
       pause(cur);
     };
@@ -2812,6 +3291,72 @@ export default function App() {
     playbackRef.current = { mode: "playing", viewMs: cur, startedAt: nowMs };
     setMode("playing");
   };
+  // Pattern: 過去の挑戦を見返すのをやめる。今の回の失敗を出している間は、その失敗の位置で入力履歴を止め直し、
+  // そうでなければライブに戻す (refs だけを使うので、入力の処理からも呼べる)
+  const leavePatternHist = () => {
+    if (patternHistRef.current === null) return;
+    patternHistRef.current = null;
+    setPatternHist(null);
+    const failAt = patternEngine.failedAt ?? patternEngine.retryView?.fail.at ?? null;
+    if (failAt !== null) {
+      playbackRef.current = { mode: "paused", viewMs: failAt + patternFreezeDelay(), startedAt: 0 };
+      setMode("paused");
+    } else {
+      pausedMaxMsRef.current = null;
+      playbackRef.current = { mode: "live", viewMs: performance.now() - startRef.current, startedAt: 0 };
+      setMode("live");
+    }
+  };
+  // Pattern: 過去の挑戦を見返す (i は engine.history の添字)。入力履歴を、その回が終わった少しあとの時刻で止める。
+  // null で、今の画面に戻る
+  const selectPatternHist = (i: number | null) => {
+    const a = i === null ? undefined : patternEngine.history[i];
+    if (!a) { leavePatternHist(); return; }
+    const time = new Date(a.wall).toLocaleTimeString("ja-JP", { hour12: false });
+    const label = t("patHistInfo", {
+      time, n: a.set.count,
+      limit: a.set.limit > 0 ? t("patHistLimit", { ms: a.set.limit }) : t("patNoLimit"),
+      miss: t(a.set.missEnds ? "patMissEnd" : "patMissGoOn"),
+    });
+    const viewMs = Math.max(a.endAt, a.band?.end ?? 0) + patternFreezeDelay();
+    patternHistRef.current = { attempt: a, label, viewMs };
+    setPatternHist(i);
+    if (pausedMaxMsRef.current === null) pausedMaxMsRef.current = performance.now() - startRef.current;
+    playbackRef.current = { mode: "paused", viewMs, startedAt: 0 };
+    setMode("paused");
+  };
+  // Pattern: グラフの棒にマウスを乗せている間、その回を一時的に見返す (ほかのモードのグラフと同じ動き)。
+  // ここには乗せる前の状態を入れておき、マウスを外したら戻す。クリックしたら捨てる (その回を見返したままにする)。
+  // shown は、乗せて出した見返しの状態。入力などで別の状態に移っていたら、戻さない
+  const patternPreviewRef = useRef<{
+    pb: { mode: PlaybackMode; viewMs: number; startedAt: number }; pausedMax: number | null;
+    hist: typeof patternHistRef.current; shown: typeof patternHistRef.current;
+  } | null>(null);
+  const previewPatternHist = (i: number | null) => {
+    const saved = patternPreviewRef.current;
+    const valid = saved !== null && patternHistRef.current === saved.shown;
+    if (i === null) {
+      patternPreviewRef.current = null;
+      if (!saved || !valid) return;
+      patternHistRef.current = saved.hist;
+      const idx = saved.hist ? patternEngine.history.indexOf(saved.hist.attempt) : -1;
+      setPatternHist(idx >= 0 ? idx : null);
+      playbackRef.current = saved.pb;
+      pausedMaxMsRef.current = saved.pausedMax;
+      setMode(saved.pb.mode);
+      return;
+    }
+    if (!patternEngine.history[i]) return;
+    const before = saved && valid ? saved
+      : { pb: { ...playbackRef.current }, pausedMax: pausedMaxMsRef.current, hist: patternHistRef.current };
+    selectPatternHist(i);
+    patternPreviewRef.current = { pb: before.pb, pausedMax: before.pausedMax, hist: before.hist, shown: patternHistRef.current };
+  };
+  // クリックしたとき: その回を見返したままにする
+  const pinPatternHist = (i: number | null) => {
+    patternPreviewRef.current = null;
+    selectPatternHist(i);
+  };
   const goLive = () => {
     const nowMs = performance.now() - startRef.current;
     pausedMaxMsRef.current = null;
@@ -2834,7 +3379,7 @@ export default function App() {
   };
 
   const width = LANE_DEFS.reduce((s, d) => s + d.w, 0);
-  const laneLabel = (id: string) => LANE_DEFS.find(l => l.id === id)?.label ?? id;
+  const laneLabel = (id: string) => id === ALL_LANES ? t("allLanes") : LANE_DEFS.find(l => l.id === id)?.label ?? id;
 
   // モード選択。各モードのカードの一番上に差し込む
   const modeSelect = (
@@ -2854,6 +3399,10 @@ export default function App() {
       }}
     />
   );
+
+  patternPromptRef.current = t("promptStart");
+  patternMissLabelRef.current = { clear: t("patResultClear"), fail: t("patResultFail"), failEnd: t("patResultFailEnd"), count: t("patMiss"), okCount: t("patOkCount") };
+  patternMissTextRef.current = { extra: t("patMissExtra"), short: t("patMissShort"), wrong: t("patMissWrong"), early: t("patMissEarly"), late: t("patMissLate") };
 
   // お手本のクラップの切り替え。今のモードの目標の間隔で鳴らし、入力が始まったら止める。
   // モードの目標に付く設定なので、鳴るモード (Free / Constant / Sustain) のカードの中に差し込む
@@ -3048,6 +3597,17 @@ export default function App() {
                 </p>
               )}
               <div className="border-t border-border mt-2 pt-2">{guideClapToggle}</div>
+              {/* 動画と見比べる: 右側に動画の欄を出す (ウィンドウの幅が広がる) */}
+              {VIDEO_COMPARE_SHOWN && (
+                <div className="flex items-center gap-2 mt-2">
+                  <Checkbox
+                    id="video-on"
+                    checked={videoSettings.on}
+                    onCheckedChange={(checked) => handleVideoSettingsChange({ ...videoSettings, on: !!checked })}
+                  />
+                  <Label htmlFor="video-on" className="text-xs cursor-pointer">{t("videoCompare")}</Label>
+                </div>
+              )}
             </CardContent>
           </Card>
         )}
@@ -3215,6 +3775,24 @@ export default function App() {
             onSettingsChange={handleConstantSettingsChange}
             bpm={bpm}
             t={t}
+          />
+        )}
+
+        {/* Patternモード */}
+        {appMode === "pattern" && (
+          <PatternMode
+            header={modeSelect}
+            onAnyInput={onAnyInput}
+            offAnyInput={offAnyInput}
+            engine={patternEngine}
+            bpm={bpm}
+            onBpmChange={applyBpm}
+            settings={patternSettings}
+            onSettingsChange={handlePatternSettingsChange}
+            side={side}
+            t={t}
+            histIndex={patternHist}
+            onHist={selectPatternHist}
           />
         )}
 
@@ -3390,20 +3968,59 @@ export default function App() {
               />
             </div>
 
-            {/* クラップ音 */}
-            <div className="flex items-center gap-2 border-t border-border pt-2">
-              <Checkbox
-                id="clap-on"
-                checked={clapOn}
-                onCheckedChange={(checked) => {
-                  const on = !!checked;
-                  setClapOn(on); clapOnRef.current = on;
-                  updateConfig("scratch", { clapOn: on });
+            {/* キー音: スクラッチと鍵盤を動かしたときの音。選んだときに、その音を 1 回鳴らす */}
+            <div className="flex flex-col gap-2 border-t border-border pt-2">
+            <span className="text-xs text-muted-foreground">{t("soundKeys")}</span>
+            <div className="flex items-center justify-between" title={t("soundDirHint")}>
+              <span className="text-xs">{t("soundScratch")}</span>
+              <Select
+                value={scratchSound}
+                onValueChange={(v) => {
+                  const id = normalizeScratchSound(v, true);
+                  if (id === scratchSoundRef.current) return;
+                  setScratchSound(id); scratchSoundRef.current = id;
+                  scratchPreviewRef.current = true;
+                  updateConfig("sound", { scratchSound: id });
                 }}
+              >
+                <SelectTrigger className="h-7 w-[92px] text-xs"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {SCRATCH_SOUNDS.map(id => (
+                    <SelectItem key={id} value={id} className="text-xs">{t(SCRATCH_SOUND_LABELS[id])}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-xs">{t("soundKeyboard")}</span>
+              <Select
+                value={keySound}
+                onValueChange={(v) => {
+                  const id = normalizeKeySound(v);
+                  setKeySound(id); keySoundRef.current = id;
+                  updateConfig("sound", { keySound: id });
+                  prepareKeySound();
+                  playKeySound(id, "KEY1");
+                }}
+              >
+                <SelectTrigger className="h-7 w-[92px] text-xs"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {KEY_SOUNDS.map(id => (
+                    <SelectItem key={id} value={id} className="text-xs">{t(KEY_SOUND_LABELS[id])}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            {/* スクラッチと鍵盤の音の音量 */}
+            <div className="flex items-center justify-between">
+              <span className="text-xs text-muted-foreground">{t("volume")}</span>
+              <Slider
+                min={0} max={1} step={0.05}
+                value={[soundVol]}
+                onValueChange={([v]) => { setSoundVol(v); updateConfig("sound", { volume: v }); }}
+                className="w-20"
               />
-              <Label htmlFor="clap-on" className="text-xs cursor-pointer">
-                {t("clap")} {clapOn ? "ON" : "OFF"}
-              </Label>
+            </div>
             </div>
 
             {/* メトロノーム */}
@@ -3484,12 +4101,39 @@ export default function App() {
           </CardContent>
         </Card>
         </div>
+
+        {/* 動画と見比べる (Free で有効にしたときだけ) */}
+        {showVideo && (
+          <VideoPanel
+            settings={videoSettings}
+            onSettingsChange={handleVideoSettingsChange}
+            nowMs={appNowMs}
+            playTimelineFrom={playTimelineFrom}
+            pauseTimeline={pauseTimeline}
+            goLive={goLive}
+            t={t}
+          />
+        )}
       </div>
       </div>
 
 
-      {/* 棒グラフ (Canvas) */}
-      <Card className="w-full">
+      {/* Pattern のときは、入力の間隔のグラフの代わりに、挑戦ごとの記録のグラフを出す */}
+      {appMode === "pattern" && (
+        <PatternChart
+          engine={patternEngine} histIndex={patternHist ?? patternViewIdx} onHist={pinPatternHist} onPreview={previewPatternHist} t={t}
+          overflow={chartOverflow}
+          onOverflowChange={(o) => {
+            setChartOverflow(o);
+            chartOverflowRef.current = o;
+            setChartTooltip(null);
+            updateConfig("display", { chartOverflow: o });
+          }}
+        />
+      )}
+
+      {/* 棒グラフ (Canvas)。Pattern のときは隠すだけにする (外すと、描画ループが持っているキャンバスが無くなる) */}
+      <Card className={appMode === "pattern" ? "hidden" : "w-full"}>
         <CardHeader className="pb-1 pt-3 px-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
@@ -3518,6 +4162,7 @@ export default function App() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="auto" className="text-xs">{t("auto")}</SelectItem>
+                    {ALL_LANES_SHOWN && <SelectItem value={ALL_LANES} className="text-xs">{t("allLanes")}</SelectItem>}
                     <SelectItem value="SCR" className="text-xs">Scratch</SelectItem>
                     {LANE_DEFS.filter(l => l.id.startsWith("KEY")).map(l => (
                       <SelectItem key={l.id} value={l.id} className="text-xs">{l.label}</SelectItem>
@@ -3635,7 +4280,20 @@ export default function App() {
                 アイコンは鍵盤の状態 (光っている低い鍵盤 = 押している / 消えている高い鍵盤 = 離している) で、
                 塗り = グラフの実線、点線の枠 = グラフの点線に対応する。
                 マウスを乗せると、グラフのその線を濃くする */}
-            {graphLane !== "SCR" && (
+            {/* 全レーン: 同時押しのずれ (最初の入力から最後の入力まで) の平均と最大 */}
+            {graphLane === ALL_LANES && (
+            <div className="flex flex-col gap-1.5 border-t border-border pt-1.5">
+              {([["skewAvg", inputInfo.avgSkewMs], ["skewMax", inputInfo.maxSkewMs]] as const).map(([key, v]) => (
+                <div key={key} className="flex items-center justify-between">
+                  <span className="text-xs text-muted-foreground">{t(key)}</span>
+                  <span className={`text-xs tabular-nums font-mono ${inputActive ? "text-white" : "text-zinc-400"}`}>
+                    {v !== null && v !== undefined ? `${fmtMs(v)}ms` : "—"}
+                  </span>
+                </div>
+              ))}
+            </div>
+            )}
+            {graphLane !== "SCR" && graphLane !== ALL_LANES && (
             <div className="flex flex-col gap-1.5 border-t border-border pt-1.5">
               {([["keyHoldAvg", inputInfo.avgHoldMs, "hold"], ["keyGapAvg", inputInfo.avgGapMs, "gap"]] as const).map(([key, v, which]) => (
                 <div
@@ -3733,6 +4391,15 @@ export default function App() {
                   {graphLane === "SCR" && (
                     <span style={{ color: laneAccentColor("SCR", chartTooltip.entry.dir, side) }} className="ml-2">
                       {chartTooltip.entry.dir > 0 ? "↷" : "↶"}
+                    </span>
+                  )}
+                  {/* 全レーン: どのレーンの入力か (同時押しは + でつなぐ) と、同時押しのずれ */}
+                  {chartTooltip.entry.lanes && (
+                    <span className="ml-2 text-zinc-300">
+                      {chartTooltip.entry.lanes.map(laneLabel).join("+")}
+                      {chartTooltip.entry.skewMs !== undefined && (
+                        <span className="ml-1 text-muted-foreground">(±{fmtMs(chartTooltip.entry.skewMs)}ms)</span>
+                      )}
                     </span>
                   )}
                   {/* 連続の 1 回目は間隔を持たない (ms: 0 のダミー) ので、数値の代わりに「開始」と出す */}
@@ -4000,6 +4667,31 @@ export default function App() {
                   );
                 })}
               </div>
+              {/* スタートボタン。練習の入力にはならない (Pattern で、押しながらスクラッチを回すとお手本をさかのぼる) */}
+              {SHOW_START_BIND && (() => {
+                const isAssigning = assigningTarget === "START";
+                const hasBinding  = !!keyConfig.START;
+                return (
+                  <div
+                    onClick={() => startAssigning("START")}
+                    onContextMenu={(e) => { e.preventDefault(); clearBinding("START"); }}
+                    className={cn(
+                      bindSlotClass(isAssigning, hasBinding, assigningTarget !== null && !isAssigning, activeLanes.has("START")),
+                      "flex-row h-9 rounded gap-2 px-2 mt-1",
+                    )}
+                    data-bind-tile title={t("bindHint")}
+                  >
+                    <span className="font-bold text-xs text-[#9a9aa2]">{t("startButton")}</span>
+                    <span className={cn(
+                      "text-xs",
+                      hasBinding && "rounded-sm bg-black border border-white/25 px-0.5 py-px text-white",
+                      isAssigning && !hasBinding && "motion-safe:animate-pulse",
+                    )}>
+                      {hasBinding ? bindingLabel(keyConfig.START) : t(isAssigning ? "bindWaiting" : "unbound")}
+                    </span>
+                  </div>
+                );
+              })()}
             </div>
           </div>
 

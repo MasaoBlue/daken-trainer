@@ -4,8 +4,8 @@ use rodio::{Decoder, OutputStream, Sink, Source};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io::Cursor;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{mpsc, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::{mpsc, Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_opener::OpenerExt;
@@ -14,7 +14,154 @@ use tauri_plugin_opener::OpenerExt;
 static CLAP_MP3: &[u8] = include_bytes!("../assets/clap.mp3");
 
 // フロントエンドから play_clap コマンド経由で使うグローバル送信端
-static AUDIO_TX: OnceLock<mpsc::SyncSender<f32>> = OnceLock::new();
+static AUDIO_TX: OnceLock<mpsc::SyncSender<AudioMsg>> = OnceLock::new();
+
+// 音再生スレッドへの依頼
+enum AudioMsg {
+    // speed: 再生の速さ (1.0 = そのまま。上げると音が高く、短くなる) / vol: 音量
+    Clap { speed: f32, vol: f32 },
+    // 鍵盤やスクラッチの音 (フロントエンドが作っておいた波形をそのまま鳴らす)
+    Key { data: Arc<Vec<f32>>, rate: u32, vol: f32 },
+}
+
+// キー音 (スクラッチと鍵盤の音) の音量 (0〜1)。f32 のビット列で持つ。初期値は 1.0
+static SOUND_VOLUME: AtomicU32 = AtomicU32::new(0x3f80_0000);
+
+fn sound_volume() -> f32 {
+    f32::from_bits(SOUND_VOLUME.load(Ordering::Relaxed))
+}
+
+// スクラッチを動かしたときの音 (set_scratch_sound で受け取る)
+struct ScratchSoundState {
+    // 0 = 波形 (sounds) を鳴らす / 1 = クラップ / 2 = 押し引きで高さの変わるクラップ
+    clap: u8,
+    rate: u32,
+    // 「押し、引き」の順の波形。1 つだけなら、どちらでも同じ音。空なら鳴らさない
+    sounds: Vec<Arc<Vec<f32>>>,
+}
+
+static SCRATCH_SOUND: RwLock<ScratchSoundState> =
+    RwLock::new(ScratchSoundState { clap: 0, rate: 48000, sounds: Vec::new() });
+
+// ---- 鍵盤を押したときの音 --------------------------------------------------
+//
+// 入力を検知した瞬間に鳴らすため、Rust 側で鳴らす (フロントエンドへ送ってから鳴らすと、
+// 受け渡しの時間と、ブラウザーの音の出力の遅れが乗る)。
+// そのために、フロントエンドから「どの入力がどの鍵盤か」(set_key_binds) と、
+// 鍵盤ごとの波形 (set_key_sound) を受け取って持っておく。波形はフロントエンドが合成する
+
+// 鍵盤 1 つの割り当て。dev が None なら、どの機器からの入力でもよい
+struct KeyBind {
+    source: String,
+    dev: Option<String>,
+    id: String,
+    lane: usize, // 0 = 1 鍵 〜 6 = 7 鍵
+}
+
+struct KeySoundState {
+    rate: u32,
+    // 鍵盤ごとの波形 (1〜7 鍵の順)。空なら鳴らさない。鍵盤の数より少ないときは、最後の波形を使う
+    sounds: Vec<Arc<Vec<f32>>>,
+    binds: Vec<KeyBind>,
+}
+
+static KEY_SOUND: RwLock<KeySoundState> =
+    RwLock::new(KeySoundState { rate: 48000, sounds: Vec::new(), binds: Vec::new() });
+
+// アプリのウィンドウのハンドル。ウィンドウが前面にあるときだけ鍵盤の音を鳴らすのに使う (0 = 不明)
+static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
+
+fn main_window_focused() -> bool {
+    let main = MAIN_HWND.load(Ordering::Relaxed);
+    if main == 0 {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+        fg.0 as isize == main
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
+// ボタンが押された: 鍵盤に割り当てた入力なら、その鍵盤の音を鳴らす
+fn play_key_sound(source: &str, dev: &str, id: &str) {
+    let Ok(st) = KEY_SOUND.read() else { return };
+    if st.sounds.is_empty() {
+        return;
+    }
+    let Some(bind) = st.binds.iter().find(|b| {
+        b.source == source && b.id == id && b.dev.as_deref().map_or(true, |d| d == dev)
+    }) else {
+        return;
+    };
+    // ほかのアプリを操作している間は鳴らさない (フロントエンドも、その間の入力は受け付けない)
+    if !main_window_focused() {
+        return;
+    }
+    let data = st.sounds[bind.lane.min(st.sounds.len() - 1)].clone();
+    if let Some(tx) = AUDIO_TX.get() {
+        let _ = tx.try_send(AudioMsg::Key { data, rate: st.rate, vol: sound_volume() });
+    }
+}
+
+// 持っている波形を、写しを作らずに鳴らすための音源
+struct PcmSource {
+    data: Arc<Vec<f32>>,
+    pos: usize,
+    rate: u32,
+}
+
+impl Iterator for PcmSource {
+    type Item = f32;
+    fn next(&mut self) -> Option<f32> {
+        let v = self.data.get(self.pos).copied();
+        self.pos += 1;
+        v
+    }
+}
+
+impl Source for PcmSource {
+    fn current_frame_len(&self) -> Option<usize> {
+        None
+    }
+    fn channels(&self) -> u16 {
+        1
+    }
+    fn sample_rate(&self) -> u32 {
+        self.rate
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
+
+// base64 の文字列を読む (フロントエンドから波形を受け取るのに使う)。base64 に無い文字は読み飛ばす
+fn decode_base64(s: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in s.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => continue,
+        };
+        acc = (acc << 6) | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    out
+}
 
 // 入力の時刻 (t) の基準。フロントエンドは now_ms で自分の時計とのずれを測り、t を自分の時刻に直す
 static EPOCH: OnceLock<Instant> = OnceLock::new();
@@ -26,20 +173,29 @@ static INPUT_MONITOR_GEN: AtomicU32 = AtomicU32::new(0);
 
 // ---- 音再生 (専用スレッド1本、スレッド増殖なし) ---------------------------
 
-fn spawn_audio_thread() -> mpsc::SyncSender<f32> {
-    let (tx, rx) = mpsc::sync_channel::<f32>(64);
+fn spawn_audio_thread() -> mpsc::SyncSender<AudioMsg> {
+    let (tx, rx) = mpsc::sync_channel::<AudioMsg>(64);
     std::thread::spawn(move || {
         let Ok((_stream, handle)) = OutputStream::try_default() else {
             return;
         };
-        for _freq in rx {
-            let Ok(sink) = Sink::try_new(&handle) else {
-                continue;
-            };
-            // 静的バイト列から毎回デコードして再生（0.3秒で打ち切り）
-            if let Ok(source) = Decoder::new(Cursor::new(CLAP_MP3)) {
-                sink.append(source.take_duration(Duration::from_millis(300)));
-                sink.detach();
+        for msg in rx {
+            match msg {
+                AudioMsg::Key { data, rate, vol } => {
+                    // 波形の音: 出力に直接混ぜる (Sink を作る手間を省く)
+                    let _ = handle.play_raw(PcmSource { data, pos: 0, rate }.amplify(vol));
+                }
+                AudioMsg::Clap { speed, vol } => {
+                    let Ok(sink) = Sink::try_new(&handle) else {
+                        continue;
+                    };
+                    // 静的バイト列から毎回デコードして再生（0.3秒で打ち切り）
+                    if let Ok(source) = Decoder::new(Cursor::new(CLAP_MP3)) {
+                        sink.set_volume(vol);
+                        sink.append(source.speed(speed).take_duration(Duration::from_millis(300)));
+                        sink.detach();
+                    }
+                }
             }
         }
     });
@@ -191,6 +347,8 @@ mod raw_input {
         epoch: Instant,
         // デバイスハンドル → 読み方。読めなかったデバイスは None を覚えて、毎回調べ直さない
         devices: HashMap<isize, Option<HidDevice>>,
+        // 押しているキーボードのキー (押し続けたときの繰り返しで、鍵盤の音を鳴らし直さないため)
+        kb_down: std::collections::HashSet<u16>,
     }
 
     // メッセージループのスレッドだけが触る
@@ -444,6 +602,10 @@ mod raw_input {
     }
 
     fn emit_button(app: &AppHandle, dev: &str, id: String, down: bool, t: f64) {
+        // 鍵盤の音は、フロントエンドへ送る前にここで鳴らす (押してから鳴るまでを短くするため)
+        if down {
+            play_key_sound("hid", dev, &id);
+        }
         let ev = if down {
             InputEvent::ButtonDown { source: "hid".into(), dev: dev.into(), id, t }
         } else {
@@ -606,6 +768,17 @@ mod raw_input {
             let kb = &raw.data.keyboard;
             let is_down = (kb.Flags & RI_KEY_BREAK) == RI_KEY_MAKE;
             let id = vkey_name(kb.VKey);
+            // キーボードは、キーを押し続けると「押した」が繰り返し届く。押しているキーの繰り返しは、
+            // 入力として扱わない (フロントエンドにも送らない。送ると、1 回の長押しが連打として数えられる)。
+            // 鍵盤の音は、フロントエンドへ送る前にここで鳴らす
+            if is_down {
+                if !ctx.kb_down.insert(kb.VKey) {
+                    return;
+                }
+                play_key_sound("keyboard", "", &id);
+            } else {
+                ctx.kb_down.remove(&kb.VKey);
+            }
             let ev = if is_down {
                 InputEvent::ButtonDown { source: "keyboard".into(), dev: String::new(), id, t }
             } else {
@@ -669,7 +842,7 @@ mod raw_input {
 
     pub fn start(app: AppHandle, epoch: Instant) {
         std::thread::spawn(move || unsafe {
-            CTX.with(|c| *c.borrow_mut() = Some(Ctx { app, epoch, devices: HashMap::new() }));
+            CTX.with(|c| *c.borrow_mut() = Some(Ctx { app, epoch, devices: HashMap::new(), kb_down: std::collections::HashSet::new() }));
 
             let hinstance = GetModuleHandleW(None).unwrap();
             let hinstance_opt: windows::Win32::Foundation::HINSTANCE = hinstance.into();
@@ -768,7 +941,95 @@ fn greet(name: &str) -> String {
 #[tauri::command]
 fn play_clap() {
     if let Some(tx) = AUDIO_TX.get() {
-        let _ = tx.try_send(1.0);
+        // お手本のクラップなど。キー音の音量は掛けない
+        let _ = tx.try_send(AudioMsg::Clap { speed: 1.0, vol: 1.0 });
+    }
+}
+
+// フロントエンドから受け取った波形 (16bit・モノラル、base64) を読む
+fn decode_pcm(sounds: &[String]) -> Vec<Arc<Vec<f32>>> {
+    sounds
+        .iter()
+        .map(|s| {
+            let bytes = decode_base64(s);
+            Arc::new(
+                bytes
+                    .chunks_exact(2)
+                    .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0)
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+// 鍵盤を押したときの音の波形を受け取る。sounds は鍵盤ごと (1〜7 鍵の順) の、16bit・モノラルの波形 (base64)。
+// 空なら鳴らさない
+#[tauri::command]
+fn set_key_sound(rate: u32, sounds: Vec<String>) {
+    let decoded = decode_pcm(&sounds);
+    if let Ok(mut st) = KEY_SOUND.write() {
+        st.rate = rate.clamp(8000, 192000);
+        st.sounds = decoded;
+    }
+}
+
+// スクラッチを動かしたときの音を受け取る。clap は 0 = 波形 (sounds) / 1 = クラップ / 2 = 押し引きで高さの変わるクラップ。
+// sounds は「押し、引き」の順の波形 (1 つだけなら、どちらでも同じ音)
+#[tauri::command]
+fn set_scratch_sound(clap: u8, rate: u32, sounds: Vec<String>) {
+    let decoded = decode_pcm(&sounds);
+    if let Ok(mut st) = SCRATCH_SOUND.write() {
+        st.clap = clap;
+        st.rate = rate.clamp(8000, 192000);
+        st.sounds = decoded;
+    }
+}
+
+// スクラッチの入力があったときにフロントエンドから呼ぶ: 選んである音を鳴らす。
+// dir は押し引き (正 = 押し、負 = 引き。1P / 2P で回す向きが逆になるので、フロントエンドが決める)
+#[tauri::command]
+fn play_scratch_sound(dir: i8) {
+    let Ok(st) = SCRATCH_SOUND.read() else { return };
+    let Some(tx) = AUDIO_TX.get() else { return };
+    let vol = sound_volume();
+    let msg = match st.clap {
+        1 => AudioMsg::Clap { speed: 1.0, vol },
+        // 押しは元のクラップのまま。引きだけ、再生の速さを上げて高くする (1.2 = およそ 3 半音上)
+        2 => AudioMsg::Clap { speed: if dir > 0 { 1.0 } else { 1.2 }, vol },
+        _ => {
+            if st.sounds.is_empty() {
+                return;
+            }
+            let i = if dir > 0 { 0 } else { st.sounds.len() - 1 };
+            AudioMsg::Key { data: st.sounds[i].clone(), rate: st.rate, vol }
+        }
+    };
+    let _ = tx.try_send(msg);
+}
+
+// キー音 (スクラッチと鍵盤の音) の音量を受け取る (0〜1)
+#[tauri::command]
+fn set_sound_volume(volume: f32) {
+    let v = if volume.is_finite() { volume.clamp(0.0, 1.0) } else { 1.0 };
+    SOUND_VOLUME.store(v.to_bits(), Ordering::Relaxed);
+}
+
+#[derive(serde::Deserialize)]
+struct KeyBindArg {
+    source: String,
+    dev: Option<String>,
+    id: String,
+    lane: usize,
+}
+
+// 鍵盤の割り当てを受け取る (キー設定、1P / 2P、つながっている機器が変わるたびに呼ばれる)
+#[tauri::command]
+fn set_key_binds(binds: Vec<KeyBindArg>) {
+    if let Ok(mut st) = KEY_SOUND.write() {
+        st.binds = binds
+            .into_iter()
+            .map(|b| KeyBind { source: b.source, dev: b.dev, id: b.id, lane: b.lane })
+            .collect();
     }
 }
 
@@ -896,12 +1157,19 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
-            greet, play_clap, now_ms, set_input_monitor, list_controllers,
+            greet, play_clap, set_key_sound, set_scratch_sound, play_scratch_sound, set_sound_volume, set_key_binds, now_ms, set_input_monitor, list_controllers,
             read_config, write_config,
             read_records, write_records,
             export_records, get_app_data_dir, open_app_data_dir,
         ])
         .setup(move |app| {
+            // 鍵盤の音を、ウィンドウが前面にあるときだけ鳴らすために、ウィンドウのハンドルを覚えておく
+            #[cfg(windows)]
+            if let Some(w) = app.get_webview_window("main") {
+                if let Ok(h) = w.hwnd() {
+                    MAIN_HWND.store(h.0 as isize, Ordering::Relaxed);
+                }
+            }
             #[cfg(windows)]
             raw_input::start(app.handle().clone(), epoch);
             #[cfg(not(windows))]

@@ -1,8 +1,8 @@
-import type { ConstantSettings, LaneDef, SustainSettings } from "./types";
+import type { ConstantSettings, LaneDef, SustainSettings, VideoSettings } from "./types";
 
 // ---- Constant モード -------------------------------------------------------
 
-export const CONSTANT_NOTE_DIVS = [8, 12, 16, 24, 32] as const;
+export const CONSTANT_NOTE_DIVS = [8, 12, 16, 24, 32, 48] as const;
 // 目標回数 (Sustain と共通)。数値を直接入力する。null = ∞ (何回続けられるか)。
 // 下限が 2 なのは、1 回目は間隔を持たず、1 回では一度も判定できないため
 export const TARGET_COUNT_MIN = 2;
@@ -61,7 +61,7 @@ export function normalizeConstantSettings(raw: {
 // ---- Free モード -----------------------------------------------------------
 
 // グラフに引く目標線の刻み (n分) の選択肢。線の位置は BPM から計算する。「なし」は null
-export const FREE_TARGET_DIVS = [8, 12, 16, 24, 32, 64] as const;
+export const FREE_TARGET_DIVS = [8, 12, 16, 24, 32, 48, 64] as const;
 
 // ---- 間隔 (ms) の精度 ------------------------------------------------------
 // 間隔は小数第 1 位までで記録・判定・表示する。roundMs で丸めた値を持ち回り、
@@ -120,6 +120,33 @@ export const SCR_INPUT_DEDUP_MS = 300;
 // という不整合が出るので、SCR_INPUT_DEDUP_MS と同値以上に揃える。
 export const AXIS_TIMEOUT = SCR_INPUT_DEDUP_MS;
 export const SCR_RESET_MS = 300;
+
+// 動画と見比べる機能の既定値と、設定ファイルの値の読み込み (項目が無い・おかしいときは既定値)
+export const VIDEO_DEFAULTS: VideoSettings = { on: false, url: "", startSec: 0, endSec: 30, offsetMs: 0 };
+export function normalizeVideoSettings(raw: Partial<VideoSettings> | undefined): VideoSettings {
+  const d = VIDEO_DEFAULTS;
+  const num = (v: unknown, fallback: number, min: number, max: number) =>
+    typeof v === "number" && isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback;
+  return {
+    on: typeof raw?.on === "boolean" ? raw.on : d.on,
+    url: typeof raw?.url === "string" ? raw.url : d.url,
+    startSec: num(raw?.startSec, d.startSec, 0, 86400),
+    endSec: num(raw?.endSec, d.endSec, 0, 86400),
+    offsetMs: num(raw?.offsetMs, d.offsetMs, -2000, 2000),
+  };
+}
+
+// グラフの対象を「全レーン」にするときのレーン id (トリルなど、複数のレーンにまたがる入力のリズムを見る)
+export const ALL_LANES = "ALL";
+
+// 全レーンのグラフで、別のレーンの入力を「同時押し」として 1 回にまとめる時間 (ms)。
+// 同時に押したつもりでも実際のコントローラーでは 10〜30ms ずれるので、それは 1 回として扱いたい。
+// 一方で速いトリルの隣り合う入力 (32 分で 50ms 前後) はまとめたくないので、
+// それまでの平均間隔の 35% までとし、12〜40ms の範囲に収める。平均がまだ無いときは 25ms
+export function chordWindowMs(avgIntervalMs: number | null): number {
+  if (avgIntervalMs === null) return 25;
+  return Math.min(40, Math.max(12, avgIntervalMs * 0.35));
+}
 export const CHART_BAR_W = 10;
 // グラフ canvas の初期幅。実際の幅は表示後にコンテナに合わせて追従する
 // (カード内の幅 570px から、左の数値欄 150px を引いた値)

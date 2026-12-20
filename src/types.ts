@@ -74,6 +74,9 @@ export interface ScrInfo {
   // 離した時刻を拾えた入力だけで計算する
   avgHoldMs: number | null;
   avgGapMs: number | null;
+  // 全レーンだけ: 同時押しのずれ (最初の入力から最後の入力まで) の平均と最大。同時押しが無ければ null
+  avgSkewMs?: number | null;
+  maxSkewMs?: number | null;
 }
 
 export interface IntervalEntry {
@@ -85,6 +88,10 @@ export interface IntervalEntry {
   // この入力の時刻 (アプリ起動からの ms。タイムラインのノーツと同じ基準)。
   // グラフの点とレーンのノーツを対応づけるのに使う
   t?: number;
+  // グラフの対象が「全レーン」のときだけ: この 1 回に含まれるレーン (同時押しなら複数。先頭が最初に押したレーン)
+  lanes?: string[];
+  // 同時押しのとき、最初の入力から最後の入力までのずれ (ms)
+  skewMs?: number;
 }
 
 export type ChallengeState = "idle" | "ready" | "running" | "done";
@@ -122,7 +129,7 @@ export interface RapidPressResult {
 
 export type ConstantState = "ready" | "running" | "done";
 
-export type ConstantNoteDiv = 8 | 12 | 16 | 24 | 32;
+export type ConstantNoteDiv = 8 | 12 | 16 | 24 | 32 | 48;
 
 // Constant モードの設定 (App が保持し、config.json に保存する)
 export interface ConstantSettings {
@@ -138,7 +145,7 @@ export interface ConstantSettings {
 export interface ConstantResult {
   date: string;
   bpm: number;
-  noteDivision: 8 | 12 | 16 | 24 | 32;
+  noteDivision: ConstantNoteDiv;
   targetIntervalMs: number;
   targetCount: number | null;     // null = 無限モード
   achievedCount: number;          // 成功した枚数
@@ -163,9 +170,20 @@ export interface SustainSettings {
   targetCount: number | null;  // 目標枚数。null = ∞ (何枚続くか)
 }
 
+// ---- 動画と見比べる ---------------------------------------------------------
+
+// Free モードで、YouTube の動画の一部分を再生しながら入力し、あとで見比べるための設定
+export interface VideoSettings {
+  on: boolean;       // 動画の欄を出すか
+  url: string;
+  startSec: number;  // 再生を始める位置 (秒)
+  endSec: number;    // 再生を止める位置 (秒)
+  offsetMs: number;  // 見比べるときの、レーンの表示のずれ補正 (ms。+ でレーン側を進める)
+}
+
 // ---- 設定型 ----------------------------------------------------------------
 
-export type AppMode = "free" | "challenge" | "drill" | "constant" | "sustain";
+export type AppMode = "free" | "challenge" | "drill" | "constant" | "sustain" | "pattern";
 
 export interface AppConfig {
   version: number;
@@ -201,6 +219,13 @@ export interface AppConfig {
       vol: number;
     };
   };
+  // 旧 config.json には無いので、読み込み側 (normalizeKeySound) で既定値 (鳴らさない) を補う
+  sound?: {
+    keySound?: import("./lib/keySound").KeySoundId; // 鍵盤を押したときの音の種類
+    // スクラッチを動かしたときの音の種類。未設定なら、scratch.clapOn (前の設定) から決める
+    scratchSound?: import("./lib/keySound").ScratchSoundId;
+    volume?: number; // スクラッチと鍵盤の音の音量 (0〜1)。未設定なら 1
+  };
   scratch: {
     clapOn: boolean;
     // お手本のクラップ (今のモードの目標の間隔で鳴らし、入力が始まったら止める)。未設定なら鳴らさない
@@ -232,6 +257,10 @@ export interface AppConfig {
       limitMs?: number;
       targetCount?: number | null; // null = ∞
     };
+    // 旧 config.json には無いので、読み込み側 (normalizePatternSettings) で既定値を補う
+    pattern?: Partial<import("./lib/pattern").PatternSettings>;
+    // 旧 config.json には無いので、読み込み側 (normalizeVideoSettings) で既定値を補う
+    video?: Partial<VideoSettings>;
     drill: Record<string, never>;
   };
 }
