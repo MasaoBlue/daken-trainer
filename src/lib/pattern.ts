@@ -47,6 +47,10 @@ export interface PatternSettings {
   jariLimitBy: PatternJariLimitBy;
   // jari: 譜面の見え方。static = 止めたまま (入力できたノーツを薄くする) / scroll = 入力した段を消して、上の段を下ろす
   jariView: PatternJariView;
+  // jari: お手本のノーツを、入力する順に薄い線でつなぐか (順番を読みやすくする補助。試しに入れてある)
+  jariLink: boolean;
+  // jari: お手本の欄の中央に、目線を置くための薄い点を出すか (譜面が動いても目線を動かさないための補助。試しに入れてある)
+  jariFocus: boolean;
   jariNoteDiv: number;   // jari: 刻み (n分)。BPM はアプリ全体の設定を使う
   // jari: 譜面が出てから 1 個目を入力するまでの猶予 (ms)。0 = 制限なし。
   // 過ぎても間違いにはせず、そこから jariLimit の時間を数え始める (1 個目を入力したのと同じ扱い)
@@ -57,6 +61,7 @@ export interface PatternSettings {
   streamCount: number;   // sight・jari 以外: 入力する段の数 (0 = 無限)
   visible: number;       // sight・jari 以外: 一度に見せる段の数 (1〜7)
   pitch: number;         // お手本の段と段の間隔 (px)。広いと見分けやすく、詰めると読みにくい
+  noteH: number;         // お手本のノーツの高さ (px)。間隔を変えても、この高さのまま (間隔より大きいと、上の段に重なる)
   chordGap: number;      // 同時押しで、最初の入力から最後の入力までに許す時間 (ms)。0 = 制限なし (押している間に入力すればよい)
   includeScr: boolean;   // sight / jari / chord: スクラッチを混ぜるか
   chordRepeat: boolean;  // chord / scratch / trill (形の変わり目) / classic の adjacent・adjrand: 前の段と同じレーンが続く段を出すか (false = 続けて同じレーンを出さない)
@@ -81,13 +86,14 @@ export type PatternJariLimitBy = "ms" | "note";
 export type PatternJariView = "static" | "scroll";
 export const PATTERN_JARI_VIEWS: ReadonlyArray<PatternJariView> = ["static", "scroll"];
 export const PATTERN_JARI_LIMIT_BYS: ReadonlyArray<PatternJariLimitBy> = ["ms", "note"];
-export const PATTERN_JARI_NOTE_DIVS: ReadonlyArray<number> = [8, 12, 16, 24, 32, 48, 64];
+// 0 は制限なし
+export const PATTERN_JARI_NOTE_DIVS: ReadonlyArray<number> = [0, 8, 12, 16, 24, 32, 48, 64];
 // jari の制限時間 (ms)。刻みで決めるときは、その BPM・刻みでの、ノーツの数ぶんの長さ (間隔 × ノーツの数)。
 // 1 個目から最後のノーツまでは間隔が「ノーツの数 - 1」個なので、その速さちょうどで押すと間隔 1 つぶんの余裕が残る。
-// BPM が無効なら制限なし
+// 刻みが 0 (制限なし) のときと、BPM が無効なときは制限なし
 export function resolveJariLimitMs(s: PatternSettings, bpm: number): number {
   if (s.jariLimitBy !== "note") return s.jariLimit;
-  return bpm > 0 ? Math.round(s.jariCount * 240000 / (bpm * s.jariNoteDiv)) : 0;
+  return bpm > 0 && s.jariNoteDiv > 0 ? Math.round(s.jariCount * 240000 / (bpm * s.jariNoteDiv)) : 0;
 }
 // 0 は制限なし
 export const PATTERN_JARI_START_LIMITS: ReadonlyArray<number> = [0, 200, 300, 400, 500, 700, 1000, 1500, 2000, 3000];
@@ -98,8 +104,12 @@ export const PATTERN_SIGHT_SETS: ReadonlyArray<number> = [1, 3, 5, 10, 0];
 export const PATTERN_STREAM_COUNTS: ReadonlyArray<number> = [10, 20, 30, 50, 0];
 export const PATTERN_ADJACENT_COUNTS: ReadonlyArray<number> = [1, 2, 3, 4, 5, 6, 7];
 export const PATTERN_VISIBLES: ReadonlyArray<number> = [1, 2, 3, 4, 5, 6, 7];
-// 5〜100px を 5 刻み
-export const PATTERN_PITCHES: ReadonlyArray<number> = Array.from({ length: 20 }, (_, i) => (i + 1) * 5);
+// お手本の段と段の間隔 (px) の範囲。数字で入力する
+export const PATTERN_PITCH_MIN = 3;
+export const PATTERN_PITCH_MAX = 50;
+// お手本のノーツの高さ (px) の範囲
+export const PATTERN_NOTE_H_MIN = 1;
+export const PATTERN_NOTE_H_MAX = 16;
 // 0 は制限なし
 export const PATTERN_CHORD_GAPS: ReadonlyArray<number> = [50, 100, 200, 500, 0];
 export const PATTERN_CHORD_SIZES: ReadonlyArray<number> = [1, 2, 3, 4, 5, 6, 7];
@@ -109,7 +119,7 @@ export const PATTERN_TRILL_REPEATS: ReadonlyArray<number> = [1, 2, 3, 4, 6, 8, 1
 export const PATTERN_TRILL_MAX_KEYS = 7;
 
 export const PATTERN_DEFAULTS: PatternSettings = {
-  kind: "jari", sightCount: 7, sightSets: 0, jariCount: 7, jariLimit: 0, jariLimitBy: "ms", jariNoteDiv: 16, jariView: "static", jariStartLimit: 0, jariRetryMs: 700, streamCount: 20, visible: 3, pitch: 20, chordGap: 0, chordRepeat: true, missEnds: true, includeScr: false, chordSizes: [2],
+  kind: "jari", sightCount: 7, sightSets: 0, jariCount: 7, jariLimit: 0, jariLimitBy: "note", jariNoteDiv: 16, jariView: "static", jariLink: false, jariFocus: false, jariStartLimit: 0, jariRetryMs: 0, streamCount: 20, visible: 3, pitch: 20, noteH: 8, chordGap: 0, chordRepeat: true, missEnds: true, includeScr: false, chordSizes: [2],
   classic: "stairs", classicDir: "up", adjacentCount: 2,
   trillA: [1], trillB: [1], trillRepeat: 4, trillAdjacent: true,
 };
@@ -151,14 +161,23 @@ export function normalizePatternSettings(raw: Partial<PatternSettings> | undefin
     sightSets: pick(raw?.sightSets, PATTERN_SIGHT_SETS, d.sightSets),
     jariCount: pick(raw?.jariCount, PATTERN_JARI_COUNTS, d.jariCount),
     jariLimit: pick(raw?.jariLimit, PATTERN_JARI_LIMITS, d.jariLimit),
-    jariLimitBy: pick(raw?.jariLimitBy, PATTERN_JARI_LIMIT_BYS, d.jariLimitBy),
+    // 画面で選べるのは刻み (n分) だけにしてある。ms を直接選ぶ仕組みは残してあるが、保存されていた値は使わない
+    jariLimitBy: "note",
     jariNoteDiv: pick(raw?.jariNoteDiv, PATTERN_JARI_NOTE_DIVS, d.jariNoteDiv),
     jariView: pick(raw?.jariView, PATTERN_JARI_VIEWS, d.jariView),
+    jariLink: raw?.jariLink === true,
+    jariFocus: raw?.jariFocus === true,
     jariStartLimit: pick(raw?.jariStartLimit, PATTERN_JARI_START_LIMITS, d.jariStartLimit),
-    jariRetryMs: pick(raw?.jariRetryMs, PATTERN_JARI_RETRIES, d.jariRetryMs),
+    // 画面から選べなくしたので、保存されていた値は使わず、いつも既定 (0 = 次の入力があるまで失敗の表示を出したまま) にする。
+    // 時間で出し直す仕組みは残してある
+    jariRetryMs: d.jariRetryMs,
     streamCount: pick(raw?.streamCount, PATTERN_STREAM_COUNTS, d.streamCount),
     visible: pick(raw?.visible, PATTERN_VISIBLES, d.visible),
-    pitch: pick(raw?.pitch, PATTERN_PITCHES, d.pitch),
+    // 範囲の外の値 (前の版では 100px まで選べた) は、範囲に収める
+    pitch: typeof raw?.pitch === "number" && Number.isFinite(raw.pitch)
+      ? Math.min(PATTERN_PITCH_MAX, Math.max(PATTERN_PITCH_MIN, Math.round(raw.pitch))) : d.pitch,
+    noteH: typeof raw?.noteH === "number" && Number.isFinite(raw.noteH)
+      ? Math.min(PATTERN_NOTE_H_MAX, Math.max(PATTERN_NOTE_H_MIN, Math.round(raw.noteH))) : d.noteH,
     chordGap: pick(raw?.chordGap, PATTERN_CHORD_GAPS, d.chordGap),
     includeScr: typeof raw?.includeScr === "boolean" ? raw.includeScr : d.includeScr,
     chordRepeat: typeof raw?.chordRepeat === "boolean" ? raw.chordRepeat : d.chordRepeat,
@@ -475,6 +494,19 @@ export interface PatternFail {
 // overMs は、過ぎてから最後まで押し切ったときの、遅れた時間
 export interface PatternBand { from: number; to: number; end?: number; overMs?: number }
 
+// jari: 1 回の挑戦 (譜面 1 つを、押し切るか間違えるまで) の記録。起動している間、あとから見返すために残す。
+// n は通し番号、wall は終わった日時 (Date.now())、endAt は終わった時刻 (入力と同じ、起動からの ms)。
+// fail が null なら押し切れた回。band は入力履歴に出す時間の範囲。set はそのときの設定
+export interface PatternAttempt {
+  n: number;
+  wall: number;
+  endAt: number;
+  rows: PatternRow[];
+  fail: PatternFail | null;
+  band: PatternBand | null;
+  set: { count: number; limit: number; limitBy: PatternJariLimitBy; noteDiv: number; missEnds: boolean };
+}
+
 // 入力し終えた段の記録 (あとでお手本をさかのぼるために使う)。set は 1 回分ずつ出すときの、何番目に出した譜面か
 // (jari のやり直しは、同じ譜面でも別の番号にする)
 // i はその譜面の中で何番目の段か
@@ -511,6 +543,10 @@ export class PatternEngine {
   // その間に出す、間違えた瞬間のお手本 (間違えた段を一番下にしたもの) と、間違いの中身
   retryView: { rows: PatternRow[]; fail: PatternFail } | null = null;
   private setFirstAt = 0;       // jari: 今の譜面の 1 個目を入力した時刻
+  // jari: これまでの挑戦の記録 (古い順)。やり直しても設定を変えても消さない
+  history: PatternAttempt[] = [];
+  // 押し切ったあとの押しすぎで、押し切った記録を取り消したとき、その回の時間の範囲 (間違いの記録に引き継ぐ)
+  private histBand: PatternBand | null = null;
   private doneAt = -Infinity;   // 終わった時刻 (結果を出してから再挑戦を受け付けるまでの時間を、ここからも数える)
   // jari: 時間切れにしたあとの「押し切り」の追跡。時間切れは切れた瞬間に出すが、そのまま残りを正しく押し切ったら、
   // 何 ms 遅れたかを出す。rows / index は切れたときの譜面と位置、fail はそのときの記録 (押し切ったら overMs を書き足す)、
@@ -792,6 +828,15 @@ export class PatternEngine {
     this.onChange();
   }
 
+  // jari: 今の譜面の挑戦を、記録の形にする
+  private attempt(fail: PatternFail | null, band: PatternBand | null, t: number): PatternAttempt {
+    const s = this.settings;
+    return {
+      n: this.history.length + 1, wall: Date.now(), endAt: t, rows: this.rows, fail, band,
+      set: { count: s.jariCount, limit: this.jariLimit, limitBy: s.jariLimitBy, noteDiv: s.jariNoteDiv, missEnds: s.missEnds },
+    };
+  }
+
   // extra はその段に無いのに押したレーン。prev は「入力し終えた直後の押しすぎ」(直前の段への間違いとして扱う)
   // ahead は early のときの、先に押してしまったノーツの段 (譜面の何番目か)
   // overMs は late で、制限時間を過ぎてから最後まで押し切ったときの、遅れた時間
@@ -815,6 +860,9 @@ export class PatternEngine {
     }
     // jari: 1 個目を入力しないまま「開始まで」が切れて数え始めていたなら、その範囲を残す
     if (this.index === 0 && this.jariLimit > 0 && this.retryAt === null && t >= this.startDeadline) this.addBand(this.startDeadline);
+    // 記録に残す時間の範囲 (押し切った直後の押しすぎは、取り消した記録の分を引き継ぐ)
+    const band = this.curBand ?? this.histBand;
+    this.histBand = null;
     // 今の挑戦の範囲を閉じる。制限時間を過ぎていたら、ここまでを「間に合わなかった範囲」として残す
     if (this.curBand) {
       if (t > this.curBand.to) { this.curBand.end = t; this.curBand.overMs = overMs; }
@@ -826,9 +874,11 @@ export class PatternEngine {
     this.lastMissKind = kind;
     this.missFx = { lanes, at: t };
     this.pressed.clear();
+    const fail: PatternFail = { kind, at: t, row, index, pressed, extra, prev, ahead, overMs, inTime, ok };
+    if (this.settings.kind === "jari") this.history.push(this.attempt(fail, band, t));
     if (this.strict) {
       this.failLanes = lanes;
-      this.fail = { kind, at: t, row, index, pressed, extra, prev, ahead, overMs, inTime, ok };
+      this.fail = fail;
       // 間違えて終わったあとの再挑戦では、同じ譜面ではなく新しい譜面を出す。
       // (同じ譜面をやり直す仕組み retryRows は残してある。ここで this.rows を入れると、次の開始で同じ譜面になる)
       this.finish(t, true);
@@ -839,7 +889,7 @@ export class PatternEngine {
         this.retryArmed = false;
         const left = this.rows.slice(this.index);
         // 譜面を止めたまま出すときは、譜面をまるごと出す (間違えた段は fail.index)
-        this.retryView = { rows: this.staticView ? this.rows : prev ? [row, ...left] : left, fail: { kind, at: t, row, index, pressed, extra, prev, ahead, overMs, inTime, ok } };
+        this.retryView = { rows: this.staticView ? this.rows : prev ? [row, ...left] : left, fail };
         this.index = 0;
         this.chunk += 1;
         this.chunkRows.set(this.chunk, this.rows);
@@ -921,6 +971,9 @@ export class PatternEngine {
         this.sets -= 1;
         this.setGraceUntil = -Infinity;
         this.graceRows = null;
+        // 押し切った回として残した記録は取り消す (このあと、押しすぎの回として残し直す)
+        const undone = this.history[this.history.length - 1];
+        if (undone && undone.fail === null) { this.history.pop(); this.histBand = undone.band; }
         this.miss("extra", t, [lane]);
         return;
       }
@@ -981,6 +1034,7 @@ export class PatternEngine {
         if (this.settings.kind === "jari") {
           const over = this.jariLimit > 0 ? t - (this.setFirstAt + this.jariLimit) : 0;
           if (over > 0) { this.miss("late", t, [], false, undefined, over); return; }
+          this.history.push(this.attempt(null, this.curBand, t));
           this.curBand = null;
         }
         // 1 回分を入力し終えた。決めた回数に届いたら終わり、届いていなければすぐ次の譜面を出す

@@ -18,10 +18,30 @@ static AUDIO_TX: OnceLock<mpsc::SyncSender<AudioMsg>> = OnceLock::new();
 
 // 音再生スレッドへの依頼
 enum AudioMsg {
-    Clap,
-    // 鍵盤を押したときの音 (フロントエンドが作っておいた波形をそのまま鳴らす)
-    Key { data: Arc<Vec<f32>>, rate: u32 },
+    // speed: 再生の速さ (1.0 = そのまま。上げると音が高く、短くなる) / vol: 音量
+    Clap { speed: f32, vol: f32 },
+    // 鍵盤やスクラッチの音 (フロントエンドが作っておいた波形をそのまま鳴らす)
+    Key { data: Arc<Vec<f32>>, rate: u32, vol: f32 },
 }
+
+// キー音 (スクラッチと鍵盤の音) の音量 (0〜1)。f32 のビット列で持つ。初期値は 1.0
+static SOUND_VOLUME: AtomicU32 = AtomicU32::new(0x3f80_0000);
+
+fn sound_volume() -> f32 {
+    f32::from_bits(SOUND_VOLUME.load(Ordering::Relaxed))
+}
+
+// スクラッチを動かしたときの音 (set_scratch_sound で受け取る)
+struct ScratchSoundState {
+    // 0 = 波形 (sounds) を鳴らす / 1 = クラップ / 2 = 押し引きで高さの変わるクラップ
+    clap: u8,
+    rate: u32,
+    // 「押し、引き」の順の波形。1 つだけなら、どちらでも同じ音。空なら鳴らさない
+    sounds: Vec<Arc<Vec<f32>>>,
+}
+
+static SCRATCH_SOUND: RwLock<ScratchSoundState> =
+    RwLock::new(ScratchSoundState { clap: 0, rate: 48000, sounds: Vec::new() });
 
 // ---- 鍵盤を押したときの音 --------------------------------------------------
 //
@@ -84,7 +104,7 @@ fn play_key_sound(source: &str, dev: &str, id: &str) {
     }
     let data = st.sounds[bind.lane.min(st.sounds.len() - 1)].clone();
     if let Some(tx) = AUDIO_TX.get() {
-        let _ = tx.try_send(AudioMsg::Key { data, rate: st.rate });
+        let _ = tx.try_send(AudioMsg::Key { data, rate: st.rate, vol: sound_volume() });
     }
 }
 
@@ -160,18 +180,22 @@ fn spawn_audio_thread() -> mpsc::SyncSender<AudioMsg> {
             return;
         };
         for msg in rx {
-            if let AudioMsg::Key { data, rate } = msg {
-                // 鍵盤の音: 出力に直接混ぜる (Sink を作る手間を省く)
-                let _ = handle.play_raw(PcmSource { data, pos: 0, rate });
-                continue;
-            }
-            let Ok(sink) = Sink::try_new(&handle) else {
-                continue;
-            };
-            // 静的バイト列から毎回デコードして再生（0.3秒で打ち切り）
-            if let Ok(source) = Decoder::new(Cursor::new(CLAP_MP3)) {
-                sink.append(source.take_duration(Duration::from_millis(300)));
-                sink.detach();
+            match msg {
+                AudioMsg::Key { data, rate, vol } => {
+                    // 波形の音: 出力に直接混ぜる (Sink を作る手間を省く)
+                    let _ = handle.play_raw(PcmSource { data, pos: 0, rate }.amplify(vol));
+                }
+                AudioMsg::Clap { speed, vol } => {
+                    let Ok(sink) = Sink::try_new(&handle) else {
+                        continue;
+                    };
+                    // 静的バイト列から毎回デコードして再生（0.3秒で打ち切り）
+                    if let Ok(source) = Decoder::new(Cursor::new(CLAP_MP3)) {
+                        sink.set_volume(vol);
+                        sink.append(source.speed(speed).take_duration(Duration::from_millis(300)));
+                        sink.detach();
+                    }
+                }
             }
         }
     });
@@ -917,15 +941,14 @@ fn greet(name: &str) -> String {
 #[tauri::command]
 fn play_clap() {
     if let Some(tx) = AUDIO_TX.get() {
-        let _ = tx.try_send(AudioMsg::Clap);
+        // お手本のクラップなど。キー音の音量は掛けない
+        let _ = tx.try_send(AudioMsg::Clap { speed: 1.0, vol: 1.0 });
     }
 }
 
-// 鍵盤を押したときの音の波形を受け取る。sounds は鍵盤ごと (1〜7 鍵の順) の、16bit・モノラルの波形 (base64)。
-// 空なら鳴らさない
-#[tauri::command]
-fn set_key_sound(rate: u32, sounds: Vec<String>) {
-    let decoded: Vec<Arc<Vec<f32>>> = sounds
+// フロントエンドから受け取った波形 (16bit・モノラル、base64) を読む
+fn decode_pcm(sounds: &[String]) -> Vec<Arc<Vec<f32>>> {
+    sounds
         .iter()
         .map(|s| {
             let bytes = decode_base64(s);
@@ -936,11 +959,59 @@ fn set_key_sound(rate: u32, sounds: Vec<String>) {
                     .collect(),
             )
         })
-        .collect();
+        .collect()
+}
+
+// 鍵盤を押したときの音の波形を受け取る。sounds は鍵盤ごと (1〜7 鍵の順) の、16bit・モノラルの波形 (base64)。
+// 空なら鳴らさない
+#[tauri::command]
+fn set_key_sound(rate: u32, sounds: Vec<String>) {
+    let decoded = decode_pcm(&sounds);
     if let Ok(mut st) = KEY_SOUND.write() {
         st.rate = rate.clamp(8000, 192000);
         st.sounds = decoded;
     }
+}
+
+// スクラッチを動かしたときの音を受け取る。clap は 0 = 波形 (sounds) / 1 = クラップ / 2 = 押し引きで高さの変わるクラップ。
+// sounds は「押し、引き」の順の波形 (1 つだけなら、どちらでも同じ音)
+#[tauri::command]
+fn set_scratch_sound(clap: u8, rate: u32, sounds: Vec<String>) {
+    let decoded = decode_pcm(&sounds);
+    if let Ok(mut st) = SCRATCH_SOUND.write() {
+        st.clap = clap;
+        st.rate = rate.clamp(8000, 192000);
+        st.sounds = decoded;
+    }
+}
+
+// スクラッチの入力があったときにフロントエンドから呼ぶ: 選んである音を鳴らす。
+// dir は押し引き (正 = 押し、負 = 引き。1P / 2P で回す向きが逆になるので、フロントエンドが決める)
+#[tauri::command]
+fn play_scratch_sound(dir: i8) {
+    let Ok(st) = SCRATCH_SOUND.read() else { return };
+    let Some(tx) = AUDIO_TX.get() else { return };
+    let vol = sound_volume();
+    let msg = match st.clap {
+        1 => AudioMsg::Clap { speed: 1.0, vol },
+        // 再生の速さを変えて、押しを高く、引きを低くする
+        2 => AudioMsg::Clap { speed: if dir > 0 { 1.2 } else { 0.84 }, vol },
+        _ => {
+            if st.sounds.is_empty() {
+                return;
+            }
+            let i = if dir > 0 { 0 } else { st.sounds.len() - 1 };
+            AudioMsg::Key { data: st.sounds[i].clone(), rate: st.rate, vol }
+        }
+    };
+    let _ = tx.try_send(msg);
+}
+
+// キー音 (スクラッチと鍵盤の音) の音量を受け取る (0〜1)
+#[tauri::command]
+fn set_sound_volume(volume: f32) {
+    let v = if volume.is_finite() { volume.clamp(0.0, 1.0) } else { 1.0 };
+    SOUND_VOLUME.store(v.to_bits(), Ordering::Relaxed);
 }
 
 #[derive(serde::Deserialize)]
@@ -1086,7 +1157,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
-            greet, play_clap, set_key_sound, set_key_binds, now_ms, set_input_monitor, list_controllers,
+            greet, play_clap, set_key_sound, set_scratch_sound, play_scratch_sound, set_sound_volume, set_key_binds, now_ms, set_input_monitor, list_controllers,
             read_config, write_config,
             read_records, write_records,
             export_records, get_app_data_dir, open_app_data_dir,

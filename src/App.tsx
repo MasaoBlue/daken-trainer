@@ -35,7 +35,11 @@ import {
   CHART_MAX_MS_OPTIONS, CHART_MAX_MS_DEFAULT,
 } from "./constants";
 import { nearestNoteDiv } from "./lib/noteUtils";
-import { KEY_SOUNDS, KEY_SOUND_LABELS, KEY_SOUND_LANES, normalizeKeySound, playKeySound, prepareKeySound, renderKeySounds, type KeySoundId } from "./lib/keySound";
+import {
+  KEY_SOUNDS, KEY_SOUND_LABELS, KEY_SOUND_LANES, SCRATCH_SOUNDS, SCRATCH_SOUND_LABELS, normalizeKeySound, normalizeScratchSound,
+  playKeySound, prepareKeySound, renderKeySounds, renderScratchSounds, scratchSoundHasDir, setKeySoundVolume,
+  type KeySoundId, type ScratchSoundId,
+} from "./lib/keySound";
 import { readConfig, writeConfig } from "./lib/storage";
 import { detectLang, makeT, type Lang, type TextKey } from "./lib/i18n";
 import { Segmented } from "@/components/ui/segmented";
@@ -49,7 +53,7 @@ import { ModeSelect } from "./components/ModeSelect";
 import PatternMode from "./components/PatternMode";
 import VideoPanel, { VIDEO_W } from "./components/VideoPanel";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
-import { PatternEngine, PATTERN_DEFAULTS, PATTERN_FREEZE_DELAY_MS, normalizePatternSettings, type PatternBand, type PatternFail, type PatternMissKind, type PatternSettings } from "./lib/pattern";
+import { PatternEngine, PATTERN_DEFAULTS, PATTERN_FREEZE_DELAY_MS, normalizePatternSettings, type PatternAttempt, type PatternBand, type PatternFail, type PatternMissKind, type PatternSettings } from "./lib/pattern";
 import { drawPatternGuide, patternBandH } from "./lib/patternDraw";
 import { InputMonitor } from "./components/InputMonitor";
 
@@ -245,7 +249,7 @@ function drawTimeline(
   const tToY = (t: number) => HEADER_H + (viewNowMs - t) / msPerPx;
 
   // 制限時間に収まる範囲: ノーツより先に、レーンの背景として薄い青で塗る。
-  // 範囲の終わり (制限時間が切れる時刻) には線を引く。まだ来ていない時刻の分は、画面の外なので出ない
+  // まだ来ていない時刻の分は、画面の外なので出ない
   if (bands) {
     ctx.fillStyle = TIME_BAND_COLOR;
     for (const b of bands) {
@@ -253,8 +257,10 @@ function drawTimeline(
       const top = Math.max(HEADER_H, yTo);
       const bottom = Math.min(BODY_BOTTOM, tToY(b.from));
       // 間に合わなかった範囲 (制限時間が切れてから、挑戦が終わるまで) は赤
+      // b.end は最後の入力の時刻 (= そのノーツの下端)。ノーツは下端から上へ描くので、
+      // そのノーツの下端の帯が赤い範囲に入るよう、上へ少し広げる
       if (b.end !== undefined) {
-        const lateTop = Math.max(HEADER_H, tToY(b.end));
+        const lateTop = Math.max(HEADER_H, tToY(b.end) - 9);
         const lateBottom = Math.min(BODY_BOTTOM, yTo);
         if (lateBottom > lateTop) {
           ctx.fillStyle = TIME_LATE_COLOR;
@@ -266,10 +272,6 @@ function drawTimeline(
       if (bottom <= top) continue;
       ctx.globalAlpha = 0.16;
       ctx.fillRect(0, top, width, bottom - top);
-      if (yTo >= HEADER_H && yTo <= BODY_BOTTOM) {
-        ctx.globalAlpha = 0.7;
-        ctx.fillRect(0, Math.round(yTo), width, 1);
-      }
     }
     ctx.globalAlpha = 1.0;
   }
@@ -1338,8 +1340,13 @@ export default function App() {
   const [greenNumText, setGreenNumText] = useState(String(GREEN_NUM_DEFAULT));
 
   // クラップ音 (発火タイミングは handleScrInput の入力判定 1 箇所に集約)
-  const [clapOn, setClapOn] = useState(true);
-  const clapOnRef = useRef(true);
+  // スクラッチを動かしたときの音の種類
+  const [scratchSound, setScratchSound] = useState<ScratchSoundId>("clap");
+  const scratchSoundRef = useRef<ScratchSoundId>("clap");
+  // 種類を選んだ直後か (Rust へ渡し終えたら、その音を 1 回鳴らす)
+  const scratchPreviewRef = useRef(false);
+  // スクラッチと鍵盤の音の音量 (0〜1)
+  const [soundVol, setSoundVol] = useState(1);
   // 鍵盤を押したときの音の種類 (入力の処理から読むので ref にも持つ)
   const [keySound, setKeySound] = useState<KeySoundId>("off");
   const keySoundRef = useRef<KeySoundId>("off");
@@ -1554,6 +1561,10 @@ export default function App() {
   const patternEngineRef = useRef<PatternEngine | null>(null);
   if (patternEngineRef.current === null) patternEngineRef.current = new PatternEngine();
   const patternEngine = patternEngineRef.current;
+  // Pattern: 過去の挑戦を見返しているときの、その回 (engine.history の添字)。見返していなければ null。
+  // ref は描画ループ用で、その回の記録、お手本の欄に添える文、入力履歴を止めている時刻を持つ
+  const [patternHist, setPatternHist] = useState<number | null>(null);
+  const patternHistRef = useRef<{ attempt: PatternAttempt; label: string; viewMs: number } | null>(null);
   // Pattern で間違えて終わったとき、入力履歴のレーンを止めた「間違えた時刻」(同じ終わりで 2 度止めないため)
   const patternFrozenAtRef = useRef<number | null>(null);
   // 「続行」で間違えて入力履歴を止めている間、止め始めたときの「間違えた時刻」(止めていなければ null)。
@@ -1811,8 +1822,12 @@ export default function App() {
         setMetroVol(config.tempo.metronome.vol);
         sideRef.current = config.display.side;
         setSide(config.display.side);
-        clapOnRef.current = config.scratch.clapOn;
-        setClapOn(config.scratch.clapOn);
+        // 既存の設定ファイルには無い項目。未設定なら、クラップ音の ON / OFF (前の設定) から決める
+        scratchSoundRef.current = normalizeScratchSound(config.sound?.scratchSound, config.scratch.clapOn);
+        setScratchSound(scratchSoundRef.current);
+        // 既存の設定ファイルには無い項目。未設定なら最大 (今までと同じ大きさ)
+        const savedVol = config.sound?.volume;
+        if (typeof savedVol === "number" && savedVol >= 0 && savedVol <= 1) setSoundVol(savedVol);
         // 既存の設定ファイルには無い項目。未設定なら鳴らさない
         keySoundRef.current = normalizeKeySound(config.sound?.keySound);
         setKeySound(keySoundRef.current);
@@ -1924,6 +1939,43 @@ export default function App() {
       .catch(() => {});
     return () => { stale = true; };
   }, [keySound]);
+
+  // スクラッチの音を 1 回鳴らす (押し引きで高さが変わる種類は、押し → 引きの順に両方)。
+  // 実際に鳴るのと同じ音にするため、Rust 側で鳴らす
+  const previewScratchSound = useCallback(() => {
+    const id = scratchSoundRef.current;
+    if (id === "off") return;
+    invoke("play_scratch_sound", { dir: 1 }).catch(() => {});
+    if (scratchSoundHasDir(id)) setTimeout(() => { invoke("play_scratch_sound", { dir: -1 }).catch(() => {}); }, 220);
+  }, []);
+
+  // スクラッチの音の種類が変わったら、Rust へ渡す (合成する種類は、その波形も)。選んだ直後なら、渡し終えてから 1 回鳴らす
+  useEffect(() => {
+    let stale = false;
+    renderScratchSounds(scratchSound)
+      .then(({ clap, rate, sounds }) => stale ? undefined : invoke("set_scratch_sound", { clap, rate, sounds }))
+      .then(() => {
+        if (stale || !scratchPreviewRef.current) return;
+        scratchPreviewRef.current = false;
+        previewScratchSound();
+      })
+      .catch(() => {});
+    return () => { stale = true; };
+  }, [scratchSound, previewScratchSound]);
+
+  // BPM を変える (Pattern の設定欄にある BPM の入力欄から呼ぶ。右カラムの BPM と同じ値)
+  const applyBpm = useCallback((v: number) => {
+    setBpm(v); bpmRef.current = v;
+    setBpmText(String(v));
+    metroNextBeatRef.current = null;
+    updateConfig("tempo", { bpm: v });
+  }, [updateConfig]);
+
+  // 音量が変わったら、Rust 側で鳴らす音と、試し聞きの音の両方に反映する
+  useEffect(() => {
+    setKeySoundVolume(soundVol);
+    invoke("set_sound_volume", { volume: soundVol }).catch(() => {});
+  }, [soundVol]);
 
   // キー設定と枠を反映する (画面、入力の振り分け、設定ファイル)。cfg は今の側 (1P / 2P) の割り当て。
   // 使われなくなった枠を空にし、枠を今つながっている機器に結び付け直す。
@@ -2364,6 +2416,8 @@ export default function App() {
       // その入力の少しあとまで進めてから止め直す (勢いで押した分も見えるように)。
       // 同じ譜面を出し直したあとは、次の入力でここを通ってライブに戻る。
       // 入力があるまで待つ設定で、手を止めたあとの入力 (= やり直しの 1 個目の入力) も、ここでライブに戻す
+      // Pattern で過去の挑戦を見返している間に入力が来たら、見返すのをやめて今の画面に戻す
+      if (ev.kind !== "ButtonUp" && patternHistRef.current !== null) leavePatternHist();
       const patternMissShown = appModeRef.current === "pattern"
         && patternEngine.retryView !== null && !patternEngine.resumesOn(nowJs);
       // ジャリの時間切れのあと、そのまま押し続けている分も同じように入力履歴に出す (結果を表示している間も)
@@ -2558,8 +2612,11 @@ export default function App() {
         if (last && last.end === null) last.end = nowJs;
         ch.spans.push({ start: nowJs, end: null, direction: dir, rustT });
 
-        // === クラップ音 ===
-        if (clapOnRef.current) invoke("play_clap").catch(() => {});
+        // === スクラッチの音 ===
+        // 音の高さは押し引きで変える。1P では反時計回り (dir < 0) が押し、2P では逆
+        if (scratchSoundRef.current !== "off") {
+          invoke("play_scratch_sound", { dir: (dir < 0) === (sideRef.current === "1P") ? 1 : -1 }).catch(() => {});
+        }
 
         // === SCR 専用カウント / セッション管理 ===
         if (scrCountRef.current === 0) {
@@ -2927,6 +2984,12 @@ export default function App() {
         const patternOn = appModeRef.current === "pattern";
         if (patternOn) {
           patternEngine.tick(nowMs);
+          // 過去の挑戦を見返している間に、入力履歴を動かした (ライブに戻した / 別の時刻へ動かした) ら、見返すのをやめる
+          const hv = patternHistRef.current;
+          if (hv && (playbackRef.current.mode !== "paused" || playbackRef.current.viewMs !== hv.viewMs)) {
+            patternHistRef.current = null;
+            setPatternHist(null);
+          }
           // 間違えて終わったら、少し待ってから入力履歴のレーンをその位置で止める (何を押したかを見られるように)
           // 「続行」で間違えたときも、失敗の表示を出している間は同じように止める
           const retryFail = patternEngine.retryView?.fail ?? null;
@@ -2974,9 +3037,10 @@ export default function App() {
           // (足りなかったときは、押せていたレーンのノーツ。それ以外は、余分に押したレーンのノーツ)
           // 「続行」で間違えて入力履歴を止めている間も同じ (同じ譜面を出し直したあとも、止めている間は出す)
           (() => {
-            const f = patternOn
-              ? patternEngine.fail ?? patternEngine.retryView?.fail ?? (patternRetryFrozenRef.current !== null ? patternRetryFailRef.current : null)
-              : null;
+            // 過去の挑戦を見返している間は、その回の間違いを出す
+            const f = !patternOn ? null
+              : patternHistRef.current ? patternHistRef.current.attempt.fail
+              : patternEngine.fail ?? patternEngine.retryView?.fail ?? (patternRetryFrozenRef.current !== null ? patternRetryFailRef.current : null);
             if (!f) return null;
             return [
               ...(f.kind === "short" ? f.pressed : f.extra).map(laneId => ({ laneId, t: f.at })),
@@ -2984,7 +3048,10 @@ export default function App() {
             ];
           })(),
           // Pattern のジャリ: 1 個目の入力から制限時間までの範囲を青く塗る
-          patternOn ? patternEngine.limitBands(nowMs) : null);
+          // (過去の挑戦を見返している間は、その回の範囲だけ)
+          !patternOn ? null
+            : patternHistRef.current ? (patternHistRef.current.attempt.band ? [patternHistRef.current.attempt.band] : [])
+            : patternEngine.limitBands(nowMs));
         if (patternOn) {
           ctxRef.current.restore();
           ctxRef.current.save();
@@ -2996,7 +3063,7 @@ export default function App() {
             // 「続行」で間違えて入力履歴を止めている間は、お手本は過去の表示にせず、今の表示のままにする
             // (失敗の表示、そのあとは出し直した譜面と時間のバー)。間違えた時刻より前へさかのぼったときは、過去を出す
             pb.mode === "live" || (patternRetryFrozenRef.current !== null && viewNowMs >= patternRetryFrozenRef.current) ? null : viewNowMs,
-            patternPromptRef.current, patternMissTextRef.current, patternMissLabelRef.current);
+            patternPromptRef.current, patternMissTextRef.current, patternMissLabelRef.current, patternHistRef.current);
           ctxRef.current.restore();
         }
       }
@@ -3213,6 +3280,40 @@ export default function App() {
     const cur = playbackRef.current.mode === "paused" ? playbackRef.current.viewMs : nowMs;
     playbackRef.current = { mode: "playing", viewMs: cur, startedAt: nowMs };
     setMode("playing");
+  };
+  // Pattern: 過去の挑戦を見返すのをやめる。今の回の失敗を出している間は、その失敗の位置で入力履歴を止め直し、
+  // そうでなければライブに戻す (refs だけを使うので、入力の処理からも呼べる)
+  const leavePatternHist = () => {
+    if (patternHistRef.current === null) return;
+    patternHistRef.current = null;
+    setPatternHist(null);
+    const failAt = patternEngine.failedAt ?? patternEngine.retryView?.fail.at ?? null;
+    if (failAt !== null) {
+      playbackRef.current = { mode: "paused", viewMs: failAt + patternFreezeDelay(), startedAt: 0 };
+      setMode("paused");
+    } else {
+      pausedMaxMsRef.current = null;
+      playbackRef.current = { mode: "live", viewMs: performance.now() - startRef.current, startedAt: 0 };
+      setMode("live");
+    }
+  };
+  // Pattern: 過去の挑戦を見返す (i は engine.history の添字)。入力履歴を、その回が終わった少しあとの時刻で止める。
+  // null で、今の画面に戻る
+  const selectPatternHist = (i: number | null) => {
+    const a = i === null ? undefined : patternEngine.history[i];
+    if (!a) { leavePatternHist(); return; }
+    const time = new Date(a.wall).toLocaleTimeString("ja-JP", { hour12: false });
+    const label = t("patHistInfo", {
+      time, n: a.set.count,
+      limit: a.set.limit > 0 ? t("patHistLimit", { ms: a.set.limit }) : t("patNoLimit"),
+      miss: t(a.set.missEnds ? "patMissEnd" : "patMissGoOn"),
+    });
+    const viewMs = Math.max(a.endAt, a.band?.end ?? 0) + patternFreezeDelay();
+    patternHistRef.current = { attempt: a, label, viewMs };
+    setPatternHist(i);
+    if (pausedMaxMsRef.current === null) pausedMaxMsRef.current = performance.now() - startRef.current;
+    playbackRef.current = { mode: "paused", viewMs, startedAt: 0 };
+    setMode("paused");
   };
   const goLive = () => {
     const nowMs = performance.now() - startRef.current;
@@ -3643,10 +3744,13 @@ export default function App() {
             offAnyInput={offAnyInput}
             engine={patternEngine}
             bpm={bpm}
+            onBpmChange={applyBpm}
             settings={patternSettings}
             onSettingsChange={handlePatternSettingsChange}
             side={side}
             t={t}
+            histIndex={patternHist}
+            onHist={selectPatternHist}
           />
         )}
 
@@ -3822,25 +3926,31 @@ export default function App() {
               />
             </div>
 
-            {/* クラップ音 */}
-            <div className="flex items-center gap-2 border-t border-border pt-2">
-              <Checkbox
-                id="clap-on"
-                checked={clapOn}
-                onCheckedChange={(checked) => {
-                  const on = !!checked;
-                  setClapOn(on); clapOnRef.current = on;
-                  updateConfig("scratch", { clapOn: on });
+            {/* キー音: スクラッチと鍵盤を動かしたときの音。選んだときに、その音を 1 回鳴らす */}
+            <div className="flex flex-col gap-2 border-t border-border pt-2">
+            <span className="text-xs text-muted-foreground">{t("soundKeys")}</span>
+            <div className="flex items-center justify-between" title={t("soundDirHint")}>
+              <span className="text-xs">{t("soundScratch")}</span>
+              <Select
+                value={scratchSound}
+                onValueChange={(v) => {
+                  const id = normalizeScratchSound(v, true);
+                  if (id === scratchSoundRef.current) return;
+                  setScratchSound(id); scratchSoundRef.current = id;
+                  scratchPreviewRef.current = true;
+                  updateConfig("sound", { scratchSound: id });
                 }}
-              />
-              <Label htmlFor="clap-on" className="text-xs cursor-pointer">
-                {t("clap")} {clapOn ? "ON" : "OFF"}
-              </Label>
+              >
+                <SelectTrigger className="h-7 w-[92px] text-xs"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {SCRATCH_SOUNDS.map(id => (
+                    <SelectItem key={id} value={id} className="text-xs">{t(SCRATCH_SOUND_LABELS[id])}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
-
-            {/* 鍵盤を押したときの音。選んだときに、その音を 1 回鳴らす */}
-            <div className="flex items-center justify-between border-t border-border pt-2">
-              <span className="text-xs text-muted-foreground">{t("keySound")}</span>
+            <div className="flex items-center justify-between">
+              <span className="text-xs">{t("soundKeyboard")}</span>
               <Select
                 value={keySound}
                 onValueChange={(v) => {
@@ -3858,6 +3968,17 @@ export default function App() {
                   ))}
                 </SelectContent>
               </Select>
+            </div>
+            {/* スクラッチと鍵盤の音の音量 */}
+            <div className="flex items-center justify-between">
+              <span className="text-xs text-muted-foreground">{t("volume")}</span>
+              <Slider
+                min={0} max={1} step={0.05}
+                value={[soundVol]}
+                onValueChange={([v]) => { setSoundVol(v); updateConfig("sound", { volume: v }); }}
+                className="w-20"
+              />
+            </div>
             </div>
 
             {/* メトロノーム */}

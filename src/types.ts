@@ -222,6 +222,9 @@ export interface AppConfig {
   // 旧 config.json には無いので、読み込み側 (normalizeKeySound) で既定値 (鳴らさない) を補う
   sound?: {
     keySound?: import("./lib/keySound").KeySoundId; // 鍵盤を押したときの音の種類
+    // スクラッチを動かしたときの音の種類。未設定なら、scratch.clapOn (前の設定) から決める
+    scratchSound?: import("./lib/keySound").ScratchSoundId;
+    volume?: number; // スクラッチと鍵盤の音の音量 (0〜1)。未設定なら 1
   };
   scratch: {
     clapOn: boolean;

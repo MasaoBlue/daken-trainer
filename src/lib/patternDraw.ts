@@ -14,13 +14,11 @@ import type { LaneDef } from "../types";
 import {
   PATTERN_DROP_MS, PATTERN_HIT_FX_MS, PATTERN_MISS_FX_MS, makeRowSource,
   patternGoal, patternIsSets, patternSetSize,
-  type PatternEngine, type PatternFail, type PatternMissKind, type PatternRow,
+  type PatternAttempt, type PatternEngine, type PatternFail, type PatternMissKind, type PatternRow,
 } from "./pattern";
 
 // ノーツの厚み (px)。段の間隔は設定 (PatternSettings.pitch) で選ぶ。
 // 間隔が狭いときは、上下の段のノーツが重ならないよう薄くする
-const NOTE_H = 8;
-const noteH = (pitch: number) => Math.max(2, Math.min(NOTE_H, pitch - 1));
 const BOTTOM_PAD = 6;
 // jari の制限時間のバーの太さ (BOTTOM_PAD の中に収める。ノーツには重ならない)
 const LIMIT_BAR_H = 4;
@@ -47,15 +45,15 @@ export const patternBandH = (eng: PatternEngine) => guideH(eng) + STRIP_H;
 // 下りきる前に次の段を入力しても、残りに足すだけなので位置が飛ばない
 const dropStates = new WeakMap<PatternEngine, { done: number; offset: number; at: number }>();
 
-// 入力待ちの間に流す見本の状態 (エンジンごと)。設定か 1P / 2P が変わったら作り直す。
+// 入力待ちの間に流す見本の状態 (エンジンごと)。設定か 1P / 2P が変わったら、これから出す段の作り方だけを替える
+// (もう流れている段は残す。消して出し直すと、設定を変えるたびに見本がちらつく)。
+// 「スクラッチを含む」(scr) を変えたときだけは、古い段を残さず作り直す (含まないはずのスクラッチが流れ続けないように)。
 // rows[0] が一番下の段で、pos は rows[0] が入力の位置から何段ぶん下へ流れたか
-const previewStates = new WeakMap<PatternEngine, { key: string; next: () => PatternRow; rows: PatternRow[]; pos: number; at: number }>();
+const previewStates = new WeakMap<PatternEngine, { key: string; scr: boolean; next: () => PatternRow; rows: PatternRow[]; pos: number; at: number }>();
 // 見本の濃さ
 const PREVIEW_ALPHA = 0.3;
-// 譜面を止めたまま出すときの、入力できたノーツの濃さ
+// 譜面を止めたまま出すときの、入力できたノーツの濃さ (間違えたあとの表示では薄くしない)
 const DONE_ALPHA = 0.22;
-// 段を下ろす見え方で押しすぎたとき、出し直す譜面の濃さ
-const REPLAY_ALPHA = 0.5;
 // 見本が 1 段ぶん流れる時間。段の間隔に合わせて、流れる速さがおよそ 80px/秒になるようにする
 // (間隔が狭くても広くても見やすいよう、範囲を限る)
 const previewRowMs = (pitch: number) => Math.min(500, Math.max(120, pitch * 12.5));
@@ -63,6 +61,24 @@ const previewRowMs = (pitch: number) => Math.min(500, Math.max(120, pitch * 12.5
 const RUN_BAR_COLOR = "#e4e4e7";   // jari: 制限時間のバー
 const START_BAR_COLOR = "#60a5fa"; // jari: 1 個目を入力するまでの猶予のバー (警告ではないので、青)
 const MISS_COLOR = "#f87171";  // 判定の FAILED / SLOW と同じ赤
+
+// お手本の欄の背景の色
+const GUIDE_BG = [11, 11, 11];
+// ノーツを薄く出すときの色: ノーツの色 (#rgb か #rrggbb) を、背景の色に amount の割合で混ぜた、透けない色。
+// 透かして描くと、下に引いた補助線がノーツ越しに見えてしまうので、色のほうを薄くする
+const dimCache = new Map<string, string>();
+function dimColor(color: string, amount: number): string {
+  const key = color + "/" + amount;
+  let out = dimCache.get(key);
+  if (!out) {
+    const hex = color.replace("#", "");
+    const full = hex.length === 3 ? hex.split("").map(c => c + c).join("") : hex;
+    const mix = [0, 2, 4].map((i, k) => Math.round(parseInt(full.slice(i, i + 2), 16) * amount + GUIDE_BG[k] * (1 - amount)));
+    out = mix.some(v => Number.isNaN(v)) ? color : `rgb(${mix[0]}, ${mix[1]}, ${mix[2]})`;
+    dimCache.set(key, out);
+  }
+  return out;
+}
 const CLEAR_COLOR = "#4ade80"; // 判定の CLEAR! と同じ緑 (押せたレーンの枠にも使う)
 
 function drawGuide(
@@ -77,9 +93,14 @@ function drawGuide(
   prompt: string,
   // 間違いの種類の呼び名 (間違えたレーンの横に添える)
   missText: Record<PatternMissKind, string>,
+  // 過去の挑戦を見返しているときの、その回。見返していなければ null
+  hist: PatternHistView | null,
 ) {
-  const pitch = patternPitch(eng);
   const H = guideH(eng);
+  // 過去の挑戦は、今の設定とノーツの数が違うことがある。欄の高さは今の設定のままなので、収まるところまで間隔を詰める
+  const pitch = hist
+    ? Math.max(3, Math.min(patternPitch(eng), Math.floor((H - BOTTOM_PAD - 6 - STATIC_HEAD_H) / Math.max(1, hist.attempt.rows.length))))
+    : patternPitch(eng);
   ctx.clearRect(0, 0, width, H);
   ctx.fillStyle = "#0b0b0b";
   ctx.fillRect(0, 0, width, H);
@@ -97,10 +118,29 @@ function drawGuide(
     const l = laneX.get(laneId);
     if (!l) return null;
     const pad = Math.max(2, Math.floor(l.w * 0.06));
-    const h = noteH(pitch);
+    // ノーツの高さは設定の値のまま (間隔を詰めても変えない。間隔より大きいときは、下の段が上の段に重なる)
+    const h = eng.settings.noteH;
     return { x: l.x + pad, y: yBottom - h, w: l.w - pad * 2, h, color: l.color, laneX: l.x, laneW: l.w };
   };
   const baseY = H - BOTTOM_PAD;
+
+  // 補助線 (設定で出す): お手本のノーツを、入力する順 (下の段から) に薄い線でつなぐ。ノーツに隠れないよう、ノーツより先に描く。
+  // yBottomOf は、その段の下端の位置。線は無彩色にする (色は、押せた・間違えたの印だけに使う)
+  const drawLink = (rows: PatternRow[], yBottomOf: (j: number) => number) => {
+    if (eng.settings.kind !== "jari" || !eng.settings.jariLink || rows.length < 2) return;
+    ctx.strokeStyle = "rgba(228, 228, 231, 0.5)"; ctx.lineWidth = 1.5;
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    let started = false;
+    for (let j = 0; j < rows.length; j++) {
+      const r = rows[j].length > 0 ? noteRect(rows[j][0], yBottomOf(j)) : null;
+      if (!r) continue;
+      const x = r.x + r.w / 2, y = r.y + r.h / 2;
+      if (started) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+      started = true;
+    }
+    ctx.stroke();
+  };
 
   const tintLanes = (lanes: string[], alpha: number) => {
     ctx.fillStyle = MISS_COLOR;
@@ -173,20 +213,22 @@ function drawGuide(
 
   // 譜面を止めたまま出す: 譜面をまるごとその場に置き、下から done 段 (入力できた段) を薄くする。
   // fail があれば、間違えた段 (fail.index) に「正解と実際」の印を付ける (印の付け方は drawMarked と同じ)
-  const drawStatic = (rows: PatternRow[], done: number, fail: PatternFail | null, doneAlpha = DONE_ALPHA) => {
+  // cleared は、押し切れた回を見返すとき (すべてのノーツを緑で囲む)
+  const drawStatic = (rows: PatternRow[], done: number, fail: PatternFail | null, cleared = false) => {
+    drawLink(rows, j => baseY - j * pitch);
     for (let j = rows.length - 1; j >= 0; j--) {
       const yBottom = baseY - j * pitch;
       const marked = fail !== null && j === fail.index;
       for (const id of rows[j]) {
         const r = noteRect(id, yBottom);
         if (!r) continue;
-        ctx.globalAlpha = j < done ? doneAlpha : 1;
-        ctx.fillStyle = r.color;
+        // 入力できたノーツは薄くする。間違えたあとと、過去の回を見返すときは、譜面を読み直せるよう、ふつうの色のままにする
+        // (どこまで押せたかは、緑の枠で分かる)
+        ctx.fillStyle = j < done && fail === null && !cleared ? dimColor(r.color, DONE_ALPHA) : r.color;
         ctx.fillRect(r.x, r.y, r.w, r.h);
-        ctx.globalAlpha = 1;
         // 間違えたときは、正しく押せていたノーツを薄い緑の枠で囲む (どこまで合っていたかが分かるように)
         // 時間切れのときは、制限時間に間に合った段までを緑で囲む。時間が切れた段は赤で囲み、それより後は囲まない
-        const okRows = fail === null ? 0 : fail.kind === "late" && fail.inTime !== undefined ? Math.min(done, fail.inTime) : done;
+        const okRows = cleared ? rows.length : fail === null ? 0 : fail.kind === "late" && fail.inTime !== undefined ? Math.min(done, fail.inTime) : done;
         if (j < okRows) {
           ctx.globalAlpha = 0.85;
           ctx.strokeStyle = CLEAR_COLOR; ctx.lineWidth = 2;
@@ -215,7 +257,7 @@ function drawGuide(
       }
       ctx.setLineDash([]);
       // 押し間違い・順番ミス: 押すはずだったノーツの中心から、押した場所の中心へ矢印を引く
-      // (「ここを押すはずが、こっちを押した」と分かるように。始点には丸を置く)
+      // (「ここを押すはずが、こっちを押した」と分かるように)
       const want = fail.kind === "wrong" || fail.kind === "early" ? fail.row[0] : undefined;
       const a = want !== undefined ? noteRect(want, y) : null;
       if (a) {
@@ -227,9 +269,6 @@ function drawGuide(
           ctx.strokeStyle = MISS_COLOR; ctx.fillStyle = MISS_COLOR; ctx.lineWidth = 1.5;
           ctx.beginPath(); ctx.moveTo(x1, cy); ctx.lineTo(x2 - dir * 5, cy); ctx.stroke();
           ctx.beginPath(); ctx.moveTo(x2, cy); ctx.lineTo(x2 - dir * 6, cy - 3); ctx.lineTo(x2 - dir * 6, cy + 3); ctx.closePath(); ctx.fill();
-          // 始点の丸。白や青のノーツの上でも見えるよう、暗い縁を付ける
-          ctx.beginPath(); ctx.arc(x1, cy, 3, 0, Math.PI * 2); ctx.fill();
-          ctx.strokeStyle = "rgba(11, 11, 11, 0.8)"; ctx.lineWidth = 1; ctx.stroke();
         }
       }
       drawTag(fail, fail.index, want);
@@ -239,13 +278,28 @@ function drawGuide(
   // 段を下ろす見え方で、間違えたときの表示。
   // jari では、押し終えた段が消えたままだと「どこまで合っていて、どこで何を間違えたか」が分からないので、
   // 間違えた瞬間だけ、譜面を止めたまま出すときと同じ見え方に切り替える
-  // (押し終えた段を薄く出し直して譜面をまるごと見せ、間違えた段に印を付ける)
+  // (押し終えた段を出し直して譜面をまるごと見せ、間違えた段に印を付ける)
   const drawFail = (rows: PatternRow[], fail: PatternFail | null) => {
     if (fail && eng.settings.kind === "jari" && eng.rows.length > 0) {
-      // 消えていた段を見せ直すので、入力中の「押せたノーツ」より濃く出す
-      drawStatic(eng.rows, fail.index, fail, REPLAY_ALPHA);
+      drawStatic(eng.rows, fail.index, fail);
     } else drawMarked(rows, fail);
   };
+
+  // 過去の挑戦を見返している間: その回の譜面と間違いの印を出し、欄の左上に、その回の時刻と設定を添える。
+  // 譜面を読み直すための表示なので、押せたノーツも薄くせず、ふつうの色で出す
+  if (hist) {
+    const a = hist.attempt;
+    drawStatic(a.rows, a.fail ? a.fail.index : a.rows.length, a.fail, a.fail === null);
+    ctx.font = "12px monospace";
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = "rgba(11, 11, 11, 0.9)"; ctx.lineWidth = 3;
+    ctx.strokeText(hist.label, 6, 14);
+    ctx.fillStyle = "#a1a1aa";
+    ctx.fillText(hist.label, 6, 14);
+    ctx.fillStyle = a.fail ? MISS_COLOR : CLEAR_COLOR;
+    ctx.fillRect(0, H - 2, width, 2);
+    return;
+  }
 
   // 過去を表示している間と、結果が出ている間: その時刻のお手本を動きなしで出す
   if (viewT !== null || eng.phase === "done") {
@@ -276,9 +330,20 @@ function drawGuide(
       // 入力待ち: 今の設定で出る譜面の見本を、薄いノーツで上から下へ流し続ける
       const key = JSON.stringify(eng.settings) + eng.side;
       let pv = previewStates.get(eng);
-      if (!pv || pv.key !== key) {
-        pv = { key, next: makeRowSource(eng.settings, eng.side), rows: [], pos: 0, at: now };
+      if (!pv || pv.scr !== eng.settings.includeScr) {
+        pv = { key, scr: eng.settings.includeScr, next: makeRowSource(eng.settings, eng.side), rows: [], pos: 0, at: now };
         previewStates.set(eng, pv);
+      } else if (pv.key !== key) {
+        pv.key = key;
+        pv.next = makeRowSource(eng.settings, eng.side);
+        // 作り方を替えた最初の段が、もう出ている最後の段と同じレーンだと、連打のように見える。
+        // 同じレーンを含まない段が出るまで、最初の段を引き直す (何度か試してだめなら、そのまま使う)
+        const last = pv.rows.at(-1);
+        if (last) {
+          let row = pv.next();
+          for (let i = 0; i < 8 && row.some(id => last.includes(id)); i++) row = pv.next();
+          pv.rows.push(row);
+        }
       }
       pv.pos += Math.max(0, Math.min(100, now - pv.at)) / previewRowMs(pitch);
       pv.at = now;
@@ -288,13 +353,16 @@ function drawGuide(
       while (pv.rows.length < need) pv.rows.push(pv.next());
       ctx.save();
       ctx.beginPath(); ctx.rect(0, 0, width, H - 2); ctx.clip();
-      ctx.globalAlpha = PREVIEW_ALPHA;
+      // 補助線を出す設定なら、見本のノーツも線でつなぐ (見本なので、進行中より薄くする)
+      ctx.globalAlpha = 0.6;
+      drawLink(pv.rows, j => Math.round(baseY - (j - pv.pos) * pitch));
+      ctx.globalAlpha = 1;
       for (let j = 0; j < pv.rows.length; j++) {
         const yBottom = Math.round(baseY - (j - pv.pos) * pitch);
         for (const id of pv.rows[j]) {
           const r = noteRect(id, yBottom);
           if (!r) continue;
-          ctx.fillStyle = r.color;
+          ctx.fillStyle = dimColor(r.color, PREVIEW_ALPHA);
           ctx.fillRect(r.x, r.y, r.w, r.h);
         }
       }
@@ -349,7 +417,9 @@ function drawGuide(
     st.at = now;
     const drop = st.offset * pitch;
     const visible = eng.visible;
-    for (let j = Math.min(visible, eng.rows.length - eng.index) - 1; j >= 0; j--) {
+    const shown = Math.max(0, Math.min(visible, eng.rows.length - eng.index));
+    drawLink(eng.rows.slice(eng.index, eng.index + shown), j => Math.round(baseY - j * pitch - drop));
+    for (let j = shown - 1; j >= 0; j--) {
       const row = eng.rows[eng.index + j];
       // 位置は整数にそろえる (小数のままだと、ノーツの縁がにじんでちらつく)
       const yBottom = Math.round(baseY - j * pitch - drop);
@@ -382,6 +452,17 @@ function drawGuide(
     }
   }
 
+  // 目線の点 (設定で出す): お手本の段が並ぶ範囲の、下から 3 分の 1 の高さ (横は中央) に、薄い点を置く。ノーツに重なっても見えるよう、暗い縁を付ける。
+  // 入力待ちの間も出す (始める前に目線を置けるように)
+  if (eng.settings.kind === "jari" && eng.settings.jariFocus) {
+    const cx = Math.round(width / 2);
+    const cy = Math.round(baseY - Math.min(eng.visible * pitch, baseY - 4) / 3);
+    ctx.beginPath(); ctx.arc(cx, cy, 3, 0, Math.PI * 2);
+    // 白や青のノーツと見分けられるよう、少し透けるオレンジにする
+    ctx.fillStyle = "rgba(251, 146, 60, 0.7)"; ctx.fill();
+    ctx.strokeStyle = "rgba(11, 11, 11, 0.8)"; ctx.lineWidth = 1; ctx.stroke();
+  }
+
   // 一番下の線 (ここが入力の位置)
   const bar = eng.limitBar(now);
   if (bar === null) {
@@ -409,10 +490,32 @@ function drawStrip(
   y0: number,
   missText: Record<PatternMissKind, string>,
   missLabel: string,
+  hist: PatternHistView | null,
 ) {
   const s = eng.settings;
   ctx.fillStyle = "#18181b";
   ctx.fillRect(0, y0, width, STRIP_H);
+  // 判定に添える、間違いの種類 (遅れて押し切ったときは、遅れた時間も添える)。
+  // 押し間違いは印で分かるので、種類は添えない。押しすぎ・順番間違いは、お手本の間違えた場所に札で出るので、ここには出さない
+  const detail = (f: PatternFail) => f.kind === "wrong" || f.kind === "extra" || f.kind === "early" ? ""
+    : "  " + missText[f.kind] + (f.overMs !== undefined ? ` +${Math.round(f.overMs)}ms` : "");
+
+  // 過去の挑戦を見返している間: 左に何回目か、中央にその回の判定を出す (進み具合のバーは出さない)
+  if (hist) {
+    const a = hist.attempt;
+    ctx.fillStyle = "#27272a";
+    ctx.fillRect(0, y0 + STRIP_H - 1, width, 1);
+    ctx.textAlign = "left";
+    ctx.font = "bold 14px monospace";
+    ctx.fillStyle = "#fafafa";
+    ctx.fillText(`#${a.n}`, 8, y0 + 17);
+    ctx.font = "bold 13px monospace";
+    ctx.fillStyle = a.fail ? MISS_COLOR : CLEAR_COLOR;
+    ctx.textAlign = "center";
+    ctx.fillText(a.fail ? (a.set.missEnds ? "FAILED" : "MISS") + detail(a.fail) : "CLEAR!", width / 2, y0 + 17);
+    ctx.textAlign = "left";
+    return;
+  }
 
   // 進み具合。1 回分だけやるときは、回数 (0 か 1) ではなくノーツの数で見せる (左カラムの表示と同じ)
   const goal = patternGoal(s);
@@ -439,9 +542,7 @@ function drawStrip(
   ctx.fillStyle = "#a1a1aa";
   ctx.fillText(` / ${total > 0 ? total : "∞"}`, 8 + cw, ty);
 
-  // 判定と、間違いの種類 (押し間違いは印で分かるので、種類は添えない。遅れて押し切ったときは、遅れた時間も添える)
-  const detail = (f: PatternFail) => f.kind === "wrong" ? ""
-    : "  " + missText[f.kind] + (f.overMs !== undefined ? ` +${Math.round(f.overMs)}ms` : "");
+  // 判定と、間違いの種類
   let text = "", color = MISS_COLOR;
   if (eng.phase === "done" && eng.result) {
     const v = eng.result.verdict;
@@ -468,6 +569,9 @@ function drawStrip(
 }
 
 // お手本の欄と、その下の状態の帯を描く
+// 過去の挑戦を見返しているときに出すもの (その回の記録と、欄の左上に添える設定・時刻の文)
+export interface PatternHistView { attempt: PatternAttempt; label: string }
+
 export function drawPatternGuide(
   ctx: CanvasRenderingContext2D,
   eng: PatternEngine,
@@ -482,7 +586,9 @@ export function drawPatternGuide(
   missText: Record<PatternMissKind, string>,
   // 「ミス」の呼び名 (帯の右に、数と並べて出す)
   missLabel: string,
+  // 過去の挑戦を見返しているときの、その回。見返していなければ null
+  hist: PatternHistView | null = null,
 ) {
-  drawGuide(ctx, eng, laneDefs, width, now, viewT, prompt, missText);
-  drawStrip(ctx, eng, width, guideH(eng), missText, missLabel);
+  drawGuide(ctx, eng, laneDefs, width, now, viewT, prompt, missText, hist);
+  drawStrip(ctx, eng, width, guideH(eng), missText, missLabel, hist);
 }
