@@ -2,7 +2,7 @@ import type { ConstantSettings, LaneDef, SustainSettings, VideoSettings } from "
 
 // ---- Constant モード -------------------------------------------------------
 
-export const CONSTANT_NOTE_DIVS = [8, 12, 16, 24, 32] as const;
+export const CONSTANT_NOTE_DIVS = [8, 12, 16, 24, 32, 48] as const;
 // 目標回数 (Sustain と共通)。数値を直接入力する。null = ∞ (何回続けられるか)。
 // 下限が 2 なのは、1 回目は間隔を持たず、1 回では一度も判定できないため
 export const TARGET_COUNT_MIN = 2;
@@ -61,7 +61,7 @@ export function normalizeConstantSettings(raw: {
 // ---- Free モード -----------------------------------------------------------
 
 // グラフに引く目標線の刻み (n分) の選択肢。線の位置は BPM から計算する。「なし」は null
-export const FREE_TARGET_DIVS = [8, 12, 16, 24, 32, 64] as const;
+export const FREE_TARGET_DIVS = [8, 12, 16, 24, 32, 48, 64] as const;
 
 // ---- 間隔 (ms) の精度 ------------------------------------------------------
 // 間隔は小数第 1 位までで記録・判定・表示する。roundMs で丸めた値を持ち回り、

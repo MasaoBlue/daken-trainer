@@ -129,7 +129,7 @@ export interface RapidPressResult {
 
 export type ConstantState = "ready" | "running" | "done";
 
-export type ConstantNoteDiv = 8 | 12 | 16 | 24 | 32;
+export type ConstantNoteDiv = 8 | 12 | 16 | 24 | 32 | 48;
 
 // Constant モードの設定 (App が保持し、config.json に保存する)
 export interface ConstantSettings {
@@ -145,7 +145,7 @@ export interface ConstantSettings {
 export interface ConstantResult {
   date: string;
   bpm: number;
-  noteDivision: 8 | 12 | 16 | 24 | 32;
+  noteDivision: ConstantNoteDiv;
   targetIntervalMs: number;
   targetCount: number | null;     // null = 無限モード
   achievedCount: number;          // 成功した枚数
@@ -218,6 +218,10 @@ export interface AppConfig {
       div: 4 | 8;
       vol: number;
     };
+  };
+  // 旧 config.json には無いので、読み込み側 (normalizeKeySound) で既定値 (鳴らさない) を補う
+  sound?: {
+    keySound?: import("./lib/keySound").KeySoundId; // 鍵盤を押したときの音の種類
   };
   scratch: {
     clapOn: boolean;

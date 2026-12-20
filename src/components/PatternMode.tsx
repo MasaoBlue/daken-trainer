@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils";
 import { emphasize } from "@/lib/emphasize";
 import type { TFn, TextKey } from "@/lib/i18n";
 import {
-  CLASSIC_DIRS, CLASSIC_IDS, PATTERN_ADJACENT_COUNTS, PATTERN_JARI_COUNTS, PATTERN_JARI_LIMITS, PATTERN_JARI_RETRIES, PATTERN_JARI_START_LIMITS, patternIsSets, patternSetSize, PATTERN_CHORD_SIZES, PATTERN_KINDS, PATTERN_SIGHT_COUNTS,
+  CLASSIC_DIRS, CLASSIC_IDS, PATTERN_ADJACENT_COUNTS, PATTERN_JARI_COUNTS, PATTERN_JARI_LIMITS, PATTERN_JARI_LIMIT_BYS, PATTERN_JARI_NOTE_DIVS, resolveJariLimitMs, PATTERN_JARI_RETRIES, PATTERN_JARI_START_LIMITS, patternIsSets, patternSetSize, PATTERN_CHORD_SIZES, PATTERN_KINDS_SHOWN, PATTERN_SIGHT_COUNTS,
   PATTERN_CHORD_GAPS, PATTERN_PITCHES, PATTERN_TRILL_KEYS, PATTERN_TRILL_REPEATS, PATTERN_SIGHT_SETS, PATTERN_STREAM_COUNTS, PATTERN_VISIBLES, classicHasDir, patternGoal, trillPairs,
   type ClassicDir, type ClassicId, type PatternEngine, type PatternKind, type PatternMissKind, type PatternSettings,
 } from "@/lib/pattern";
@@ -27,6 +27,8 @@ interface PatternModeProps {
   offAnyInput: (cb: (laneId: string, nowJs: number) => void) => void;
   // 進行を持つエンジン。描画ループからも参照するので App が持つ
   engine: PatternEngine;
+  // アプリ全体の BPM (ジャリの制限時間を刻みで決めるときに使う)
+  bpm: number;
   settings: PatternSettings;
   onSettingsChange: (settings: PatternSettings) => void;
   side: "1P" | "2P";
@@ -43,15 +45,19 @@ const CLASSIC_LABELS: Record<ClassicId, TextKey> = {
   adjacent: "patAdjacent", adjrand: "patAdjRand", cross: "patCross", c4756: "pat4756",
 };
 const DIR_LABELS: Record<ClassicDir, TextKey> = { up: "patDirUp", down: "patDirDown", mixed: "patDirMixed" };
-const MISS_LABELS: Record<PatternMissKind, TextKey> = { extra: "patMissExtra", short: "patMissShort", wrong: "patMissWrong", late: "patMissLate" };
+const MISS_LABELS: Record<PatternMissKind, TextKey> = { extra: "patMissExtra", short: "patMissShort", wrong: "patMissWrong", early: "patMissEarly", late: "patMissLate" };
 // 回数 / 段数の選択肢の表示。0 は無限
 const countLabel = (n: number) => n === 0 ? "∞" : String(n);
 
 const fmt = (ms: number | null) => ms === null ? "—" : `${Math.round(ms)}ms`;
 
 export default function PatternMode({
-  onAnyInput, offAnyInput, engine, settings, onSettingsChange, side, t, header,
+  onAnyInput, offAnyInput, engine, bpm, settings, onSettingsChange, side, t, header,
 }: PatternModeProps) {
+  // ジャリの制限時間 (ms)。刻みで決めているときは、BPM から計算した値
+  const jariLimitMs = resolveJariLimitMs(settings, bpm);
+  // エンジンに渡す設定: 制限時間を、計算した値に置き換える
+  const engineSettings = useMemo(() => ({ ...settings, jariLimit: jariLimitMs }), [settings, jariLimitMs]);
   // エンジンの状態が変わるたびに描き直す
   const [, setVersion] = useState(0);
   useEffect(() => {
@@ -60,7 +66,7 @@ export default function PatternMode({
   }, [engine]);
 
   // 設定や 1P / 2P を変えたら、最初 (入力待ち) に戻す
-  useEffect(() => { engine.configure(settings, side); }, [engine, settings, side]);
+  useEffect(() => { engine.configure(engineSettings, side); }, [engine, engineSettings, side]);
 
   useEffect(() => {
     const cb = (laneId: string, nowJs: number) => engine.onInput(laneId, nowJs);
@@ -178,10 +184,11 @@ export default function PatternMode({
     <Card className="h-fit shrink-0 w-[170px]">
       {header}
       <CardContent className="px-3 py-3 flex flex-col gap-2">
-        {/* 種類 */}
-        {row(t("patKind"), smallSelect(settings.kind, PATTERN_KINDS, k => t(KIND_LABELS[k]), kind => set({ kind }), "w-[96px]"))}
+        {/* 種類。選べる種類が 1 つだけのときは出さない */}
+        {PATTERN_KINDS_SHOWN.length > 1
+          && row(t("patKind"), smallSelect(settings.kind, PATTERN_KINDS_SHOWN, k => t(KIND_LABELS[k]), kind => set({ kind }), "w-[96px]"))}
 
-        {/* 種類ごとの設定。行数は種類で変わるので、一番多い種類 (トリル = 9 行) の高さで固定する。
+        {/* 種類ごとの設定。行数は設定で変わるので、一番多いときの高さで固定する (ジャリ = 9 行で 248px。トリルも 9 行)。
             行が多いので、1 行の高さは 24px に詰める */}
         <div className="h-[248px] flex flex-col gap-1">
           {settings.kind === "sight" && row(t("patNotes"), (
@@ -303,12 +310,26 @@ export default function PatternMode({
                 smallSelect(settings.jariStartLimit, PATTERN_JARI_START_LIMITS, n => n === 0 ? t("patNoLimit") : `${n}ms`, jariStartLimit => set({ jariStartLimit }), "w-[88px]"))}
             </div>
           )}
+          {/* 制限時間の決め方 (ms を直接選ぶ / BPM と刻みから計算する) と、その値。どちらも 1 行なので、切り替えても高さは変わらない */}
           {settings.kind === "jari" && (
             <div title={t("patJariLimitHint")}>
-              {row(t("patJariLimit"),
-                smallSelect(settings.jariLimit, PATTERN_JARI_LIMITS, n => n === 0 ? t("patNoLimit") : `${n}ms`, jariLimit => set({ jariLimit }), "w-[88px]"))}
+              {row(t("patJariLimit"), (
+                <Segmented
+                  options={PATTERN_JARI_LIMIT_BYS} value={settings.jariLimitBy} disabled={locked}
+                  label={b => b === "note" ? t("patJariLimitByNote") : "ms"}
+                  onChange={(jariLimitBy) => set({ jariLimitBy })} className="w-[84px]"
+                />
+              ))}
             </div>
           )}
+          {settings.kind === "jari" && (settings.jariLimitBy === "note" ? (
+            // 刻みで決める: 左に計算した制限時間を出す
+            <div title={t("patJariLimitNoteHint", { bpm, d: settings.jariNoteDiv, n: settings.jariCount, ms: jariLimitMs })}>
+              {row(`= ${jariLimitMs}ms`,
+                smallSelect(settings.jariNoteDiv, PATTERN_JARI_NOTE_DIVS, d => t("noteOpt", { d }), jariNoteDiv => set({ jariNoteDiv }), "w-[88px]"))}
+            </div>
+          ) : row("",
+            smallSelect(settings.jariLimit, PATTERN_JARI_LIMITS, n => n === 0 ? t("patNoLimit") : `${n}ms`, jariLimit => set({ jariLimit }), "w-[88px]")))}
           {(!stream || settings.kind === "chord") && (
             <div className="h-6 flex items-center gap-2">
               <Checkbox
@@ -335,7 +356,7 @@ export default function PatternMode({
           ))}
           {/* ジャリの「続行」: 間違えてから、同じ譜面を出し直すまでの時間 */}
           {settings.kind === "jari" && !settings.missEnds && row(t("patJariRetry"),
-            smallSelect(settings.jariRetryMs, PATTERN_JARI_RETRIES, n => `${n}ms`, jariRetryMs => set({ jariRetryMs }), "w-[88px]"))}
+            smallSelect(settings.jariRetryMs, PATTERN_JARI_RETRIES, n => n === 0 ? t("patJariRetryWait") : `${n}ms`, jariRetryMs => set({ jariRetryMs }), "w-[88px]"))}
           {/* 同時押しで、最初の入力から最後の入力までに許す時間。制限なしは、先に押した鍵盤を離す前に入力すればよい */}
           {hasChord && row(t("patChordGap"),
             smallSelect(settings.chordGap, PATTERN_CHORD_GAPS, n => n === 0 ? t("patNoLimit") : `${n}ms`, chordGap => set({ chordGap }), "w-[88px]"))}
@@ -398,6 +419,12 @@ export default function PatternMode({
               {t("cancel")}
             </Button>
           )}
+          {/* ジャリの「続行」で、入力があるまで失敗の表示を出している間: どうすれば出し直せるか */}
+          {phase === "running" && engine.retryWaiting && (engine.retryArmed ? (
+            <span className="animate-pulse text-center">{t("promptRetry")}</span>
+          ) : (
+            <span className="text-muted-foreground text-center">{t("promptKeep")}</span>
+          ))}
           {phase === "ready" && <span className="animate-pulse text-center">{t("promptStart")}</span>}
           {phase === "done" && (armed ? (
             <span className="animate-pulse text-center">{t("promptRetry")}</span>

@@ -35,6 +35,7 @@ import {
   CHART_MAX_MS_OPTIONS, CHART_MAX_MS_DEFAULT,
 } from "./constants";
 import { nearestNoteDiv } from "./lib/noteUtils";
+import { KEY_SOUNDS, KEY_SOUND_LABELS, KEY_SOUND_LANES, normalizeKeySound, playKeySound, prepareKeySound, renderKeySounds, type KeySoundId } from "./lib/keySound";
 import { readConfig, writeConfig } from "./lib/storage";
 import { detectLang, makeT, type Lang, type TextKey } from "./lib/i18n";
 import { Segmented } from "@/components/ui/segmented";
@@ -48,7 +49,7 @@ import { ModeSelect } from "./components/ModeSelect";
 import PatternMode from "./components/PatternMode";
 import VideoPanel, { VIDEO_W } from "./components/VideoPanel";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
-import { PatternEngine, PATTERN_DEFAULTS, PATTERN_FREEZE_DELAY_MS, normalizePatternSettings, type PatternMissKind, type PatternSettings } from "./lib/pattern";
+import { PatternEngine, PATTERN_DEFAULTS, PATTERN_FREEZE_DELAY_MS, normalizePatternSettings, type PatternBand, type PatternFail, type PatternMissKind, type PatternSettings } from "./lib/pattern";
 import { drawPatternGuide, patternBandH } from "./lib/patternDraw";
 import { InputMonitor } from "./components/InputMonitor";
 
@@ -193,6 +194,11 @@ const PATTERN_SCROLL_STEP_MS = 70;
 // 赤い枠で囲むノーツを探すとき、指定の時刻よりこの時間だけ後に始まったノーツまで含める
 const FRAME_SLACK_MS = 30;
 
+// 入力履歴で、制限時間に収まる範囲を塗る色 (間に合っている範囲なので、青)
+const TIME_BAND_COLOR = "#60a5fa";
+// 制限時間を過ぎた範囲を塗る色 (判定の FAILED / SLOW と同じ赤)
+const TIME_LATE_COLOR = "#f87171";
+
 function drawTimeline(
   ctx: CanvasRenderingContext2D,
   channels: Channel[],
@@ -212,6 +218,9 @@ function drawTimeline(
   mark: { laneId: string; t: number } | null,
   // 赤い枠で囲むノーツ (Pattern で間違いのもとになった入力)。レーンごとに、時刻 t までに始まった最後のノーツを囲む
   frames: ReadonlyArray<{ laneId: string; t: number }> | null = null,
+  // 青く塗る時間の範囲 (Pattern のジャリで、制限時間に収まる範囲。この中の入力は間に合っている)。
+  // end があれば、to〜end を赤く塗る (間に合わなかった範囲)。overMs があれば、遅れた時間を数字で出す
+  bands: ReadonlyArray<PatternBand> | null = null,
 ) {
   ctx.clearRect(0, 0, width, CANVAS_H);
   ctx.fillStyle = "#111";
@@ -222,6 +231,36 @@ function drawTimeline(
   const BODY_BOTTOM = CANVAS_H - 1;
   const msPerPx = timeWindow / (BODY_BOTTOM - HEADER_H);
   const tToY = (t: number) => HEADER_H + (viewNowMs - t) / msPerPx;
+
+  // 制限時間に収まる範囲: ノーツより先に、レーンの背景として薄い青で塗る。
+  // 範囲の終わり (制限時間が切れる時刻) には線を引く。まだ来ていない時刻の分は、画面の外なので出ない
+  if (bands) {
+    ctx.fillStyle = TIME_BAND_COLOR;
+    for (const b of bands) {
+      const yTo = tToY(b.to);
+      const top = Math.max(HEADER_H, yTo);
+      const bottom = Math.min(BODY_BOTTOM, tToY(b.from));
+      // 間に合わなかった範囲 (制限時間が切れてから、挑戦が終わるまで) は赤
+      if (b.end !== undefined) {
+        const lateTop = Math.max(HEADER_H, tToY(b.end));
+        const lateBottom = Math.min(BODY_BOTTOM, yTo);
+        if (lateBottom > lateTop) {
+          ctx.fillStyle = TIME_LATE_COLOR;
+          ctx.globalAlpha = 0.18;
+          ctx.fillRect(0, lateTop, width, lateBottom - lateTop);
+          ctx.fillStyle = TIME_BAND_COLOR;
+        }
+      }
+      if (bottom <= top) continue;
+      ctx.globalAlpha = 0.16;
+      ctx.fillRect(0, top, width, bottom - top);
+      if (yTo >= HEADER_H && yTo <= BODY_BOTTOM) {
+        ctx.globalAlpha = 0.7;
+        ctx.fillRect(0, Math.round(yTo), width, 1);
+      }
+    }
+    ctx.globalAlpha = 1.0;
+  }
 
   let xOffset = 0;
   for (const lane of laneDefs) {
@@ -416,6 +455,31 @@ function drawTimeline(
     }
   }
   ctx.restore();
+
+  // 制限時間を過ぎてから押し切ったとき: 遅れた時間を、スクラッチのレーンに数字で出す (ノーツの上に重ねて描く)。
+  // 赤い範囲に収まる高さがあればその中に、無ければ制限時間の線のすぐ下に置く
+  if (bands) {
+    let scrX = 0;
+    for (const lane of laneDefs) { if (lane.id === "SCR") break; scrX += lane.w; }
+    const scrW = laneDefs.find(l => l.id === "SCR")?.w ?? 0;
+    ctx.font = "bold 12px monospace";
+    ctx.textAlign = "center";
+    for (const b of bands) {
+      if (b.overMs === undefined || b.end === undefined) continue;
+      const yTo = tToY(b.to);
+      const yEnd = Math.max(HEADER_H, tToY(b.end));
+      const y = yTo - yEnd >= 18 ? Math.round((yTo + yEnd) / 2) + 4 : Math.round(yTo) + 15;
+      if (y - 12 < HEADER_H || y > BODY_BOTTOM) continue;
+      const text = `+${Math.round(b.overMs)}ms`;
+      const tw = ctx.measureText(text).width;
+      const cx = scrX + scrW / 2;
+      ctx.fillStyle = "rgba(11, 11, 11, 0.8)";
+      ctx.fillRect(Math.round(cx - tw / 2) - 3, y - 12, Math.ceil(tw) + 6, 16);
+      ctx.fillStyle = TIME_LATE_COLOR;
+      ctx.fillText(text, cx, y);
+    }
+    ctx.textAlign = "left";
+  }
 
   // チャレンジ範囲インジケータ（SCRレーンの左端に表示）
   if (challengeRange) {
@@ -1251,6 +1315,9 @@ export default function App() {
   // クラップ音 (発火タイミングは handleScrInput の入力判定 1 箇所に集約)
   const [clapOn, setClapOn] = useState(true);
   const clapOnRef = useRef(true);
+  // 鍵盤を押したときの音の種類 (入力の処理から読むので ref にも持つ)
+  const [keySound, setKeySound] = useState<KeySoundId>("off");
+  const keySoundRef = useRef<KeySoundId>("off");
   // お手本のクラップ: 今のモードの目標の間隔 (BPM × 刻み) でクラップ音を鳴らし、入力が始まったら止める。
   // 鳴らす間隔は描画ループで毎回決める。next = 次に鳴らす時刻 (止めている間は null) /
   // count = 今のひとまとまりで鳴らした回数 (GUIDE_CLAP_COUNT 回鳴らしたら間をあける)
@@ -1464,6 +1531,13 @@ export default function App() {
   const patternEngine = patternEngineRef.current;
   // Pattern で間違えて終わったとき、入力履歴のレーンを止めた「間違えた時刻」(同じ終わりで 2 度止めないため)
   const patternFrozenAtRef = useRef<number | null>(null);
+  // 「続行」で間違えて入力履歴を止めている間、止め始めたときの「間違えた時刻」(止めていなければ null)。
+  // 同じ譜面を出し直したあとも、次の入力が来るまでは止めたままにする
+  const patternRetryFrozenRef = useRef<number | null>(null);
+  // その間、入力履歴に赤い枠で示す間違い (出し直したあとも、止めている間は出しておく)
+  const patternRetryFailRef = useRef<PatternFail | null>(null);
+  // 失敗の表示を出している間に続けて入力があったとき、入力履歴をこの時刻まで進めてから止め直す
+  const patternFollowUntilRef = useRef<number | null>(null);
   // スタートボタンを押している間 true (押しながらスクラッチを回すと、Pattern のお手本をさかのぼる)
   const startHeldRef = useRef(false);
   const patternScrollAtRef = useRef(-Infinity);
@@ -1498,7 +1572,7 @@ export default function App() {
   // お手本の欄に出す案内 (「入力で開始」)。描画ループから読むので ref にも持つ
   const patternPromptRef = useRef("");
   // 間違いの種類の呼び名 (お手本の欄の「MISS」に添える)
-  const patternMissTextRef = useRef<Record<PatternMissKind, string>>({ extra: "", short: "", wrong: "", late: "" });
+  const patternMissTextRef = useRef<Record<PatternMissKind, string>>({ extra: "", short: "", wrong: "", early: "", late: "" });
   const sustainSettingsRef = useRef<SustainSettings>(SUSTAIN_DEFAULTS);
   // 今のモードの目標回数 (Constant / Sustain で回数を選んでいるときだけ。∞ や他のモードは null)。
   // グラフの目印用に描画ループから読むので、描画のたびに最新値を入れる
@@ -1714,6 +1788,9 @@ export default function App() {
         clapOnRef.current = config.scratch.clapOn;
         setClapOn(config.scratch.clapOn);
         // 既存の設定ファイルには無い項目。未設定なら鳴らさない
+        keySoundRef.current = normalizeKeySound(config.sound?.keySound);
+        setKeySound(keySoundRef.current);
+        // 既存の設定ファイルには無い項目。未設定なら鳴らさない
         if (config.scratch.guideClapOn === true) {
           guideClapOnRef.current = true;
           setGuideClapOn(true);
@@ -1778,7 +1855,7 @@ export default function App() {
 
   // 設定を保存するヘルパー (グループ単位で部分更新)。
   // 例: updateConfig("tempo", { bpm: 200 }) で tempo セクションだけマージ保存。
-  type ConfigSection = "input" | "display" | "tempo" | "scratch" | "modes";
+  type ConfigSection = "input" | "display" | "tempo" | "sound" | "scratch" | "modes";
   const updateConfig = useCallback(<K extends ConfigSection>(
     section: K,
     partial: Partial<AppConfig[K]>,
@@ -1794,6 +1871,34 @@ export default function App() {
     });
   }, []);
 
+  // 鍵盤の音は Rust 側で鳴らすので、「どの入力がどの鍵盤か」を Rust へ伝える。
+  // キー設定、1P / 2P、枠と機器の結び付きが変わるたびに呼ぶ。
+  // 枠が決まっている割り当ては、その枠の機器ごとに 1 件ずつ送る (枠が無ければ、どの機器でもよい)
+  const syncKeyBinds = useCallback(() => {
+    const binds: { source: string; dev: string | null; id: string; lane: number }[] = [];
+    KEY_SOUND_LANES.forEach((laneId, lane) => {
+      const b = keyConfigRef.current[laneId];
+      if (!b) return;
+      if (b.slot === undefined) { binds.push({ source: b.source, dev: null, id: b.id, lane }); return; }
+      for (const [dev, slot] of slotOfDevRef.current) {
+        if (slot === b.slot) binds.push({ source: b.source, dev, id: b.id, lane });
+      }
+    });
+    invoke("set_key_binds", { binds }).catch(() => {});
+  }, []);
+
+  // 今の側 (1P / 2P) の割り当てが変わったら、鍵盤の音の割り当ても送り直す
+  useEffect(() => { syncKeyBinds(); }, [keyConfig, syncKeyBinds]);
+
+  // 鍵盤の音の種類が変わったら、その音の波形を作って Rust へ渡す (「なし」なら空にする)
+  useEffect(() => {
+    let stale = false;
+    renderKeySounds(keySound)
+      .then(({ rate, sounds }) => { if (!stale) invoke("set_key_sound", { rate, sounds }).catch(() => {}); })
+      .catch(() => {});
+    return () => { stale = true; };
+  }, [keySound]);
+
   // キー設定と枠を反映する (画面、入力の振り分け、設定ファイル)。cfg は今の側 (1P / 2P) の割り当て。
   // 使われなくなった枠を空にし、枠を今つながっている機器に結び付け直す。
   // save = false のときは、枠の中身が変わった場合 (自動の付け替えなど) だけ保存する
@@ -1807,8 +1912,9 @@ export default function App() {
     setKeyConfig(cfg);
     controllersRef.current = linked.slots;
     slotOfDevRef.current = linked.map;
+    syncKeyBinds();
     if (save || slotsChanged) updateConfig("input", { keyConfig: cfgs, controllers: linked.slots });
-  }, [updateConfig]);
+  }, [updateConfig, syncKeyBinds]);
 
   // つながっているコントローラーの一覧を取り直して、枠を結び付け直す
   const refreshControllers = useCallback(async () => {
@@ -2094,6 +2200,11 @@ export default function App() {
         refreshControllers();
       }
 
+      // 入力はウィンドウにフォーカスが無くても届くので、フォーカスが無い間の入力は受け付けない
+      // (ほかのアプリを操作している間の入力で、練習が進んだり履歴に残ったりしないように)。
+      // 離した入力だけは通す (押したままほかのアプリへ移って離したとき、押しっぱなしの扱いが残らないように)
+      if (!document.hasFocus() && ev.kind !== "ButtonUp") return;
+
       // 機器の枠の番号を返す。まだ枠に無い機器なら、空いている枠に入れる (slots は入れたあとの枠)。
       // replaced: 今の側の割り当てのうち、これから置き換えるレーン (そのレーンだけが使っている枠は空きとみなす)
       const slotFor = (devKey: string, replaced: (lane: string) => boolean) => {
@@ -2222,9 +2333,18 @@ export default function App() {
       // 過去を表示している (停止 / 再生) 間に入力が来たら、ライブ表示に戻す。
       // グラフの点に乗せてレーンを一時的に動かしている間も同じ (戻す先の状態も捨てる)
       // Pattern の結果を表示している間は戻さない (間違えた瞬間で止めたレーンを、続けて押した入力で流さないため)。
-      // 新しい譜面が始まったときに、エンジンの onStart で戻す
+      // 新しい譜面が始まったときに、エンジンの onStart で戻す。
+      // 「続行」で失敗の表示を出している間も戻さない。その間の入力は、描画ループが入力履歴を
+      // その入力の少しあとまで進めてから止め直す (勢いで押した分も見えるように)。
+      // 同じ譜面を出し直したあとは、次の入力でここを通ってライブに戻る。
+      // 入力があるまで待つ設定で、手を止めたあとの入力 (= やり直しの 1 個目の入力) も、ここでライブに戻す
+      const patternMissShown = appModeRef.current === "pattern"
+        && patternEngine.retryView !== null && !patternEngine.resumesOn(nowJs);
+      if (ev.kind !== "ButtonUp" && patternMissShown) {
+        patternFollowUntilRef.current = nowJs + PATTERN_FREEZE_DELAY_MS;
+      }
       if (ev.kind !== "ButtonUp" && playbackRef.current.mode !== "live"
-        && !(appModeRef.current === "pattern" && patternEngine.phase === "done")) {
+        && !(appModeRef.current === "pattern" && patternEngine.phase === "done") && !patternMissShown) {
         chartLinkSavedRef.current = null;
         pausedMaxMsRef.current = null;
         playbackRef.current = { mode: "live", viewMs: nowJs, startedAt: 0 };
@@ -2471,8 +2591,13 @@ export default function App() {
           // span push / clap / count は handleScrInput の中で全てまとめて処理する。
           handleScrInput(ch, resolved.direction, ev.t);
         } else {
-          // 鍵盤など SCR 以外: 既存のスパン push ロジック
           const last = ch.spans.at(-1);
+          // === 鍵盤の入力判定 (ここ 1 か所) ===
+          // 押している最中の鍵盤に「押した」が重ねて届いても、新しい入力ではない。ここで打ち切り、
+          // このあとの処理 (入力履歴のノーツ、回数、グラフ、Challenge の連打数、Pattern の判定) には一切流さない。
+          // 皿の handleScrInput と同じ形: 新しい入力かどうかを最初に 1 回だけ決め、ほかはすべてその結果に従う
+          if (resolved.laneId.startsWith("KEY") && last && last.end === null) return;
+          // 鍵盤など SCR 以外: スパンを足す
           if (resolved.kind === "axis" && last && last.end === null && last.direction !== resolved.direction) {
             last.end = nowJs;
             ch.spans.push({ start: nowJs, end: null, rustT: ev.t, direction: resolved.direction });
@@ -2481,7 +2606,9 @@ export default function App() {
           }
         }
         // 鍵盤入力: コールバック通知 + 日別カウント + チャレンジ連打
+        // (上の入力判定を通った、新しい入力だけがここに来る)
         if (resolved.laneId.startsWith("KEY")) {
+          // (鍵盤の音は、入力を検知した瞬間に Rust 側で鳴らしている)
           dailyKeyPressCountRef.current += 1;
           for (const cb of keyDownCallbacks.current) cb(resolved.laneId);
           lastInputEventRef.current = nowJs;
@@ -2771,14 +2898,34 @@ export default function App() {
         if (patternOn) {
           patternEngine.tick(nowMs);
           // 間違えて終わったら、少し待ってから入力履歴のレーンをその位置で止める (何を押したかを見られるように)
-          const failedAt = patternEngine.failedAt;
+          // 「続行」で間違えたときも、失敗の表示を出している間は同じように止める
+          const retryFail = patternEngine.retryView?.fail ?? null;
+          const failedAt = patternEngine.failedAt ?? retryFail?.at ?? null;
           if (failedAt !== null && patternFrozenAtRef.current !== failedAt && nowMs >= failedAt + PATTERN_FREEZE_DELAY_MS) {
             patternFrozenAtRef.current = failedAt;
+            if (retryFail === null) patternRetryFrozenRef.current = null;
+            else if (patternRetryFrozenRef.current === null) patternRetryFrozenRef.current = failedAt;
             if (playbackRef.current.mode === "live") {
               pausedMaxMsRef.current = nowMs;
               playbackRef.current = { mode: "paused", viewMs: nowMs, startedAt: 0 };
               setMode("paused");
             }
+          }
+          if (retryFail !== null) patternRetryFailRef.current = retryFail;
+          // 失敗の表示を出している間に続けて入力があった: その入力の少しあとまで進めて、止め直す
+          const followUntil = patternFollowUntilRef.current;
+          if (followUntil !== null) {
+            if (patternRetryFrozenRef.current !== null && playbackRef.current.mode === "paused") {
+              const v = Math.min(nowMs, followUntil);
+              playbackRef.current = { mode: "paused", viewMs: v, startedAt: 0 };
+              pausedMaxMsRef.current = Math.max(pausedMaxMsRef.current ?? v, v);
+            }
+            if (nowMs >= followUntil) patternFollowUntilRef.current = null;
+          }
+          // 次の入力でライブに戻ったら、止めていた状態を片付ける
+          if (playbackRef.current.mode === "live") {
+            patternRetryFrozenRef.current = null;
+            patternRetryFailRef.current = null;
           }
           ctxRef.current.save();
           ctxRef.current.translate(0, patternBandH(patternEngine));
@@ -2795,10 +2942,15 @@ export default function App() {
           })(),
           // Pattern で間違えて終わったとき: 間違いのもとになった入力のノーツを赤い枠で囲む
           // (足りなかったときは、押せていたレーンのノーツ。それ以外は、余分に押したレーンのノーツ)
-          patternOn && patternEngine.fail
-            ? (patternEngine.fail.kind === "short" ? patternEngine.fail.pressed : patternEngine.fail.extra)
-                .map(laneId => ({ laneId, t: patternEngine.fail!.at }))
-            : null);
+          // 「続行」で間違えて入力履歴を止めている間も同じ (同じ譜面を出し直したあとも、止めている間は出す)
+          (() => {
+            const f = patternOn
+              ? patternEngine.fail ?? patternEngine.retryView?.fail ?? (patternRetryFrozenRef.current !== null ? patternRetryFailRef.current : null)
+              : null;
+            return f ? (f.kind === "short" ? f.pressed : f.extra).map(laneId => ({ laneId, t: f.at })) : null;
+          })(),
+          // Pattern のジャリ: 1 個目の入力から制限時間までの範囲を青く塗る
+          patternOn ? patternEngine.limitBands(nowMs) : null);
         if (patternOn) {
           ctxRef.current.restore();
           ctxRef.current.save();
@@ -2807,7 +2959,10 @@ export default function App() {
           ctxRef.current.clip();
           // 入力履歴をさかのぼっている間は、その時刻に出ていたお手本を出す
           drawPatternGuide(ctxRef.current, patternEngine, orderedLanes, canvasRef.current.width, nowMs,
-            pb.mode === "live" ? null : viewNowMs, patternPromptRef.current, patternMissTextRef.current);
+            // 「続行」で間違えて入力履歴を止めている間は、お手本は過去の表示にせず、今の表示のままにする
+            // (失敗の表示、そのあとは出し直した譜面と時間のバー)。間違えた時刻より前へさかのぼったときは、過去を出す
+            pb.mode === "live" || (patternRetryFrozenRef.current !== null && viewNowMs >= patternRetryFrozenRef.current) ? null : viewNowMs,
+            patternPromptRef.current, patternMissTextRef.current);
           ctxRef.current.restore();
         }
       }
@@ -3069,7 +3224,7 @@ export default function App() {
   );
 
   patternPromptRef.current = t("promptStart");
-  patternMissTextRef.current = { extra: t("patMissExtra"), short: t("patMissShort"), wrong: t("patMissWrong"), late: t("patMissLate") };
+  patternMissTextRef.current = { extra: t("patMissExtra"), short: t("patMissShort"), wrong: t("patMissWrong"), early: t("patMissEarly"), late: t("patMissLate") };
 
   // お手本のクラップの切り替え。今のモードの目標の間隔で鳴らし、入力が始まったら止める。
   // モードの目標に付く設定なので、鳴るモード (Free / Constant / Sustain) のカードの中に差し込む
@@ -3450,6 +3605,7 @@ export default function App() {
             onAnyInput={onAnyInput}
             offAnyInput={offAnyInput}
             engine={patternEngine}
+            bpm={bpm}
             settings={patternSettings}
             onSettingsChange={handlePatternSettingsChange}
             side={side}
@@ -3643,6 +3799,28 @@ export default function App() {
               <Label htmlFor="clap-on" className="text-xs cursor-pointer">
                 {t("clap")} {clapOn ? "ON" : "OFF"}
               </Label>
+            </div>
+
+            {/* 鍵盤を押したときの音。選んだときに、その音を 1 回鳴らす */}
+            <div className="flex items-center justify-between border-t border-border pt-2">
+              <span className="text-xs text-muted-foreground">{t("keySound")}</span>
+              <Select
+                value={keySound}
+                onValueChange={(v) => {
+                  const id = normalizeKeySound(v);
+                  setKeySound(id); keySoundRef.current = id;
+                  updateConfig("sound", { keySound: id });
+                  prepareKeySound();
+                  playKeySound(id, "KEY1");
+                }}
+              >
+                <SelectTrigger className="h-7 w-[92px] text-xs"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {KEY_SOUNDS.map(id => (
+                    <SelectItem key={id} value={id} className="text-xs">{t(KEY_SOUND_LABELS[id])}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
 
             {/* メトロノーム */}

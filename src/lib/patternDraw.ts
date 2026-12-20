@@ -27,8 +27,16 @@ const LIMIT_BAR_H = 4;
 // 入力履歴の欄が無くならないよう、上限を設ける (超える分の段は、欄の上にはみ出して見えない)
 const MIN_BAND_H = 28;
 const MAX_BAND_H = 420;
+// 譜面を止めたまま出すとき、欄の一番上に空けておく高さ (「MISS」の文字を、ノーツに重ねずに出すため)
+const STATIC_HEAD_H = 22;
+const headH = (eng: PatternEngine) => eng.staticView ? STATIC_HEAD_H : 0;
+// 段と段の間隔 (px)。譜面を止めたまま出すときは、上の段が下りてこないので、
+// すべての段が欄に収まるところまで設定の間隔を詰める
+export const patternPitch = (eng: PatternEngine) => eng.staticView
+  ? Math.min(eng.settings.pitch, Math.floor((MAX_BAND_H - BOTTOM_PAD - 6 - STATIC_HEAD_H) / eng.visible))
+  : eng.settings.pitch;
 export const patternBandH = (eng: PatternEngine) =>
-  Math.min(MAX_BAND_H, Math.max(MIN_BAND_H, eng.visible * eng.settings.pitch + BOTTOM_PAD + 6));
+  Math.min(MAX_BAND_H, Math.max(MIN_BAND_H, eng.visible * patternPitch(eng) + BOTTOM_PAD + 6 + headH(eng)));
 
 // 段の下りる動きの状態 (エンジンごと)。offset は「あと何段ぶん下りるか」で、入力のたびに 1 足し、毎フレーム減らす。
 // 下りきる前に次の段を入力しても、残りに足すだけなので位置が飛ばない
@@ -39,6 +47,8 @@ const dropStates = new WeakMap<PatternEngine, { done: number; offset: number; at
 const previewStates = new WeakMap<PatternEngine, { key: string; next: () => PatternRow; rows: PatternRow[]; pos: number; at: number }>();
 // 見本の濃さ
 const PREVIEW_ALPHA = 0.3;
+// 譜面を止めたまま出すときの、入力できたノーツの濃さ
+const DONE_ALPHA = 0.22;
 // 見本が 1 段ぶん流れる時間。段の間隔に合わせて、流れる速さがおよそ 80px/秒になるようにする
 // (間隔が狭くても広くても見やすいよう、範囲を限る)
 const previewRowMs = (pitch: number) => Math.min(500, Math.max(120, pitch * 12.5));
@@ -61,7 +71,7 @@ export function drawPatternGuide(
   // 間違いの種類の呼び名 (jari で間違えた直後の「MISS」に添える)
   missText: Record<PatternMissKind, string>,
 ) {
-  const pitch = eng.settings.pitch;
+  const pitch = patternPitch(eng);
   const H = patternBandH(eng);
   ctx.clearRect(0, 0, width, H);
   ctx.fillStyle = "#0b0b0b";
@@ -128,11 +138,67 @@ export function drawPatternGuide(
     }
   };
 
+  // 譜面を止めたまま出す: 譜面をまるごとその場に置き、下から done 段 (入力できた段) を薄くする。
+  // fail があれば、間違えた段 (fail.index) に「正解と実際」の印を付ける (印の付け方は drawMarked と同じ)
+  const drawStatic = (rows: PatternRow[], done: number, fail: PatternFail | null) => {
+    if (fail) tintLanes(fail.kind === "short" ? fail.row.filter(l => !fail.pressed.includes(l)) : fail.extra, 0.3);
+    for (let j = rows.length - 1; j >= 0; j--) {
+      const yBottom = baseY - j * pitch;
+      const marked = fail !== null && j === fail.index;
+      for (const id of rows[j]) {
+        const r = noteRect(id, yBottom);
+        if (!r) continue;
+        ctx.globalAlpha = j < done ? DONE_ALPHA : 1;
+        ctx.fillStyle = r.color;
+        ctx.fillRect(r.x, r.y, r.w, r.h);
+        ctx.globalAlpha = 1;
+        const hit = marked ? fail.pressed.includes(id) : fail === null && j === done && eng.pressed.has(id);
+        if (hit || (marked && fail.kind === "short")) {
+          ctx.strokeStyle = hit ? CLEAR_COLOR : MISS_COLOR; ctx.lineWidth = 2;
+          ctx.strokeRect(r.x - 1, r.y - 1, r.w + 2, r.h + 2);
+        }
+      }
+    }
+    // その段に無いのに押したレーン: 間違えた段の高さに、赤い破線の枠だけを出す。
+    // 最後のノーツのあとに押しすぎたときは、間違えた段が譜面の外 (最後のノーツの 1 つ上) になる
+    if (fail) {
+      ctx.strokeStyle = MISS_COLOR; ctx.lineWidth = 2;
+      ctx.setLineDash([4, 3]);
+      for (const id of fail.extra) {
+        const r = noteRect(id, baseY - fail.index * pitch);
+        if (r) ctx.strokeRect(r.x - 1, r.y - 1, r.w + 2, r.h + 2);
+      }
+      ctx.setLineDash([]);
+    }
+    // 先走り: 先に押してしまったノーツを赤い枠で囲み、間違えた段の破線の枠と縦の線でつなぐ
+    // (「このノーツを、ここで押した」と分かるように)
+    if (fail && fail.ahead !== undefined) {
+      ctx.strokeStyle = MISS_COLOR; ctx.lineWidth = 2;
+      for (const id of fail.extra) {
+        const from = noteRect(id, baseY - fail.index * pitch);
+        const to = noteRect(id, baseY - fail.ahead * pitch);
+        if (!from || !to) continue;
+        ctx.strokeRect(to.x - 1, to.y - 1, to.w + 2, to.h + 2);
+        const cx = Math.round(to.x + to.w / 2);
+        if (from.y - 2 > to.y + to.h + 2) {
+          ctx.beginPath(); ctx.moveTo(cx, to.y + to.h + 2); ctx.lineTo(cx, from.y - 2); ctx.stroke();
+        }
+      }
+    }
+  };
+
   // 過去を表示している間と、結果が出ている間: その時刻のお手本を動きなしで出す
   if (viewT !== null || eng.phase === "done") {
-    const view = eng.viewAt(viewT ?? now);
-    const fail = view.fail;
-    drawMarked(view.rows, fail);
+    let fail: PatternFail | null;
+    if (eng.staticView) {
+      const view = eng.staticViewAt(viewT ?? now);
+      fail = view.fail;
+      drawStatic(view.rows, view.done, fail);
+    } else {
+      const view = eng.viewAt(viewT ?? now);
+      fail = view.fail;
+      drawMarked(view.rows, fail);
+    }
     const verdict = eng.phase === "done" ? eng.result?.verdict : null;
     ctx.fillStyle = verdict === "failed" || fail ? MISS_COLOR : verdict ? CLEAR_COLOR : "#a1a1aa";
     ctx.fillRect(0, H - 2, width, 2);
@@ -190,18 +256,42 @@ export function drawPatternGuide(
     ctx.globalAlpha = 0.14;
     ctx.fillRect(0, 0, width, H);
     ctx.globalAlpha = 1;
-    drawMarked(eng.retryView.rows, eng.retryView.fail);
-    const label = eng.retryView.fail.kind === "late" ? "MISS  " + missText.late : "MISS";
+    if (eng.staticView) drawStatic(eng.retryView.rows, eng.retryView.fail.index, eng.retryView.fail);
+    else drawMarked(eng.retryView.rows, eng.retryView.fail);
+    // 先走りと押しすぎ (多い) も、ただの押し間違いと見分けられるように添える
+    const failKind = eng.retryView.fail.kind;
+    // 制限時間を過ぎてから押し切ったときは、遅れた時間も添える
+    const overMs = eng.retryView.fail.overMs;
+    const label = failKind === "wrong" ? "MISS"
+      : "MISS  " + missText[failKind] + (overMs !== undefined ? ` +${Math.round(overMs)}ms` : "");
     ctx.font = "bold 14px monospace";
     const tw = ctx.measureText(label).width;
     // 間違えた段 (一番下) に重ならないよう、文字は欄の上寄りに置く
-    const ty = Math.min(Math.round(H / 2), 16);
+    // 譜面を止めたまま出すときは、一番上に空けてある所に置く
+    const ty = eng.staticView ? STATIC_HEAD_H / 2 : Math.min(Math.round(H / 2), 16);
     ctx.fillStyle = "rgba(11, 11, 11, 0.85)";
     ctx.fillRect(Math.round(width / 2 - tw / 2) - 8, ty - 11, Math.ceil(tw) + 16, 22);
     ctx.fillStyle = MISS_COLOR;
     ctx.textAlign = "center";
     ctx.fillText(label, width / 2, ty + 5);
     ctx.textAlign = "left";
+  } else if (eng.staticView) {
+    // 譜面を止めたまま出す: 段は動かさず、入力できたノーツをその場で薄くする
+    drawStatic(eng.rows, eng.index, null);
+    // 入力できた段: ノーツのあった位置から光が広がって消える
+    const hitAge = eng.hitFx ? now - eng.hitFx.at : Infinity;
+    if (eng.hitFx && hitAge < PATTERN_HIT_FX_MS) {
+      const p = hitAge / PATTERN_HIT_FX_MS;
+      for (const id of eng.hitFx.lanes) {
+        const r = noteRect(id, baseY - (eng.hitFx.i ?? 0) * pitch);
+        if (!r) continue;
+        const grow = 14 * p;
+        ctx.globalAlpha = 0.9 * (1 - p);
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(r.laneX + 1, r.y - grow, r.laneW - 2, r.h + grow * 2);
+      }
+      ctx.globalAlpha = 1;
+    }
   } else {
     // 上の段が下りてくる動き: 入力し終えた段の数だけ上から始めて、減速しながら元の位置まで下ろす。
     // 残りを一定の割合で減らしていく (動き出しが速く、止まる手前でゆっくりになる)
