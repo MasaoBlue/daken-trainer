@@ -154,6 +154,7 @@ const ja = {
   patGoalClassic: "{name} を\n[{amount}] 入力する",
   patGoalTrill: "{a}-{b} のトリルを\n[{amount}] 入力する",
   patMiss: "失敗",
+  patOkCount: "成功",
   // 状態の帯に出す判定 (日本語は、設定欄やグラフと同じ「成功」「失敗」にそろえる)
   patResultClear: "成功",
   patResultFail: "失敗",
@@ -433,6 +434,7 @@ const en: Record<TextKey, string> = {
   patGoalClassic: "{name},\n[{amount}]",
   patGoalTrill: "{a}-{b} trills,\n[{amount}]",
   patMiss: "Misses",
+  patOkCount: "Clears",
   patResultClear: "CLEAR!",
   patResultFail: "MISS",
   patResultFailEnd: "FAILED",

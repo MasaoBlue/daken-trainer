@@ -202,6 +202,9 @@ function firstSpanFrom(spans: Span[], t: number): number {
 
 // スタートボタン + スクラッチでお手本を動かすとき、1 段動かす間隔
 const PATTERN_SCROLL_STEP_MS = 70;
+// スタートボタンの割り当て欄を、キー設定に出すか。v1.1.0 では画面から外してある (コードは残す)。
+// 割り当てが無ければ、スタートボタン + スクラッチの操作も働かない
+const SHOW_START_BIND = false;
 
 // Pattern で間違えて入力履歴を止めるとき、最後の入力のノーツが見出しのすぐ下で切れないよう、
 // 少なくともこの高さ (px) ぶんは進めてから止める
@@ -1613,7 +1616,7 @@ export default function App() {
   const patternPromptRef = useRef("");
   // 間違いの種類の呼び名 (お手本の欄の「MISS」に添える)
   const patternMissTextRef = useRef<Record<PatternMissKind, string>>({ extra: "", short: "", wrong: "", early: "", late: "" });
-  const patternMissLabelRef = useRef({ clear: "", fail: "", failEnd: "", count: "" });
+  const patternMissLabelRef = useRef({ clear: "", fail: "", failEnd: "", count: "", okCount: "" });
   const sustainSettingsRef = useRef<SustainSettings>(SUSTAIN_DEFAULTS);
   // 今のモードの目標回数 (Constant / Sustain で回数を選んでいるときだけ。∞ や他のモードは null)。
   // グラフの目印用に描画ループから読むので、描画のたびに最新値を入れる
@@ -3398,7 +3401,7 @@ export default function App() {
   );
 
   patternPromptRef.current = t("promptStart");
-  patternMissLabelRef.current = { clear: t("patResultClear"), fail: t("patResultFail"), failEnd: t("patResultFailEnd"), count: t("patMiss") };
+  patternMissLabelRef.current = { clear: t("patResultClear"), fail: t("patResultFail"), failEnd: t("patResultFailEnd"), count: t("patMiss"), okCount: t("patOkCount") };
   patternMissTextRef.current = { extra: t("patMissExtra"), short: t("patMissShort"), wrong: t("patMissWrong"), early: t("patMissEarly"), late: t("patMissLate") };
 
   // お手本のクラップの切り替え。今のモードの目標の間隔で鳴らし、入力が始まったら止める。
@@ -4665,7 +4668,7 @@ export default function App() {
                 })}
               </div>
               {/* スタートボタン。練習の入力にはならない (Pattern で、押しながらスクラッチを回すとお手本をさかのぼる) */}
-              {(() => {
+              {SHOW_START_BIND && (() => {
                 const isAssigning = assigningTarget === "START";
                 const hasBinding  = !!keyConfig.START;
                 return (

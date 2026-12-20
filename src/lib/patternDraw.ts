@@ -512,12 +512,23 @@ function drawStrip(
   const started = eng.phase !== "ready" || eng.result !== null;
   const countText = started ? String(shown) : "—";
   ctx.fillStyle = started ? "#fafafa" : "#71717a";
-  ctx.fillText(countText, 8, ty);
+  // 数の前に「成功」と書く (右の「失敗 n」と対にする)。1 回分だけのときはノーツの数なので付けない
+  let cx = 8;
+  if (!singleSet) {
+    const head = `${labels.okCount} `;
+    ctx.font = "12px monospace";
+    ctx.fillStyle = "#a1a1aa";
+    ctx.fillText(head, cx, ty);
+    cx += ctx.measureText(head).width;
+    ctx.font = "bold 14px monospace";
+    ctx.fillStyle = started ? "#fafafa" : "#71717a";
+  }
+  ctx.fillText(countText, cx, ty);
   const cw = ctx.measureText(countText).width;
   ctx.font = "12px monospace";
   ctx.fillStyle = "#a1a1aa";
   // 終わりの無い設定 (無制限) では、数だけを出す
-  if (total > 0) ctx.fillText(` / ${total}`, 8 + cw, ty);
+  if (total > 0) ctx.fillText(` / ${total}`, cx + cw, ty);
 
   // 判定と、間違いの種類
   let text = "", color = MISS_COLOR;
@@ -549,7 +560,7 @@ function drawStrip(
 // 過去の挑戦を見返しているときに出すもの (その回の記録と、欄の左上に添える設定・時刻の文)
 export interface PatternHistView { attempt: PatternAttempt; label: string }
 // 状態の帯に出す言葉: clear = 押し切れた / fail = 間違えた (続行) / failEnd = 間違えて終わった / count = 失敗の数に添える呼び名
-export interface PatternStripLabels { clear: string; fail: string; failEnd: string; count: string }
+export interface PatternStripLabels { clear: string; fail: string; failEnd: string; count: string; okCount: string }
 
 export function drawPatternGuide(
   ctx: CanvasRenderingContext2D,
