@@ -210,9 +210,6 @@ const MAX_BANDS = 50;
 // jari の制限時間を、入力が無いまま過ぎたと見なすまでの余裕
 // (入力の時刻は検知した時刻なので、描画のたびの確認より少し遅れて届くことがある)
 const LATE_SLACK_MS = 30;
-// jari: 制限時間を過ぎても、最後まで押し切るまでは待つ (何 ms 遅れたかを出すため)。
-// 過ぎたあと、この時間入力が無ければ、押し切れなかったとして時間切れにする
-const OVERTIME_IDLE_MS = 500;
 // 間違えて終わったとき、入力履歴のレーンを止めるまでの時間 (最後の入力がレーンに見えるように、少し待つ)
 export const PATTERN_FREEZE_DELAY_MS = 50;
 
@@ -467,6 +464,7 @@ export interface PatternFail {
   prev: boolean;        // 入力し終えた直後の押しすぎ (row は直前の段)
   ahead?: number;       // early のとき: 先に押してしまったノーツの段が、譜面の何番目か
   overMs?: number;      // late で、制限時間を過ぎてから最後まで押し切ったとき: 何 ms 遅れたか
+  inTime?: number;      // late のとき: 制限時間のうちに入力し終えていた段の数 (この番号の段で時間が切れた)
 }
 
 // jari: 制限時間に収まる時間の範囲 (from〜to)。入力履歴に色を付けるために使う。
@@ -510,6 +508,11 @@ export class PatternEngine {
   // その間に出す、間違えた瞬間のお手本 (間違えた段を一番下にしたもの) と、間違いの中身
   retryView: { rows: PatternRow[]; fail: PatternFail } | null = null;
   private setFirstAt = 0;       // jari: 今の譜面の 1 個目を入力した時刻
+  private doneAt = -Infinity;   // 終わった時刻 (結果を出してから再挑戦を受け付けるまでの時間を、ここからも数える)
+  // jari: 時間切れにしたあとの「押し切り」の追跡。時間切れは切れた瞬間に出すが、そのまま残りを正しく押し切ったら、
+  // 何 ms 遅れたかを出す。rows / index は切れたときの譜面と位置、fail はそのときの記録 (押し切ったら overMs を書き足す)、
+  // band は入力履歴に出す時間の範囲 (押した所まで「間に合わなかった範囲」を伸ばす)。追跡していないときは null
+  private over: { rows: PatternRow[]; index: number; deadline: number; fail: PatternFail; band: PatternBand | null } | null = null;
   private bands: PatternBand[] = []; // jari: これまでの挑戦の、制限時間に収まる時間の範囲
   private curBand: PatternBand | null = null; // そのうち、今の挑戦の分 (挑戦が終わったら null)
   private log: PatternLogEntry[] = [];
@@ -680,6 +683,9 @@ export class PatternEngine {
     // 制限時間が無い: 猶予を使い切ったあとは空のまま、1 個目を入力したあとは出さない
     return this.index === 0 ? { kind: "start", left: 0 } : null;
   }
+  // jari: 時刻 t の入力が、時間切れのあとの押し切りの続きとして扱われるか (その入力を onInput に渡す前に呼ぶ)。
+  // 画面側が、時間切れのあとに押した分も入力履歴に出すために使う
+  overtimeOn(t: number) { return this.over !== null && t - Math.max(this.lastInputAt, this.over.deadline) <= ARM_MS; }
   // 失敗の表示を、次の入力があるまで出したままにしているか
   get retryWaiting() { return this.retryAt === Infinity; }
   // その間、時刻 t の入力で出し直してよいか: 間違えた勢いで押した分で進まないよう、
@@ -758,6 +764,7 @@ export class PatternEngine {
     this.graceRows = null;
     this.bands = [];
     this.curBand = null;
+    this.over = null;
     this.onStart();
     this.onChange();
   }
@@ -775,6 +782,7 @@ export class PatternEngine {
       avgSkewMs: avg(this.skews),
     };
     this.phase = "done";
+    this.doneAt = t;
     this.armed = false;
     this.onChange();
   }
@@ -787,6 +795,13 @@ export class PatternEngine {
     const row = prev && this.lastRow ? this.lastRow : this.rows[this.index] ?? [];
     const pressed = prev ? [...row] : [...this.pressed];
     const index = prev && this.lastRow ? this.index - 1 : this.index;
+    this.over = null;
+    // 時間切れ: 制限時間のうちに入力し終えていた段の数 (今の譜面の分だけ数える)
+    let inTime: number | undefined;
+    if (kind === "late" && this.jariLimit > 0) {
+      const deadline = this.runStartAt + this.jariLimit;
+      inTime = this.log.filter(e => e.set === this.chunk && e.at <= deadline).length;
+    }
     // jari: 1 個目を入力しないまま「開始まで」が切れて数え始めていたなら、その範囲を残す
     if (this.index === 0 && this.jariLimit > 0 && this.retryAt === null && t >= this.startDeadline) this.addBand(this.startDeadline);
     // 今の挑戦の範囲を閉じる。制限時間を過ぎていたら、ここまでを「間に合わなかった範囲」として残す
@@ -802,7 +817,7 @@ export class PatternEngine {
     this.pressed.clear();
     if (this.strict) {
       this.failLanes = lanes;
-      this.fail = { kind, at: t, row, index, pressed, extra, prev, ahead, overMs };
+      this.fail = { kind, at: t, row, index, pressed, extra, prev, ahead, overMs, inTime };
       if (this.settings.kind === "jari") this.retryRows = this.rows;
       this.finish(t, true);
     } else {
@@ -812,7 +827,7 @@ export class PatternEngine {
         this.retryArmed = false;
         const left = this.rows.slice(this.index);
         // 譜面を止めたまま出すときは、譜面をまるごと出す (間違えた段は fail.index)
-        this.retryView = { rows: this.staticView ? this.rows : prev ? [row, ...left] : left, fail: { kind, at: t, row, index, pressed, extra, prev, ahead, overMs } };
+        this.retryView = { rows: this.staticView ? this.rows : prev ? [row, ...left] : left, fail: { kind, at: t, row, index, pressed, extra, prev, ahead, overMs, inTime } };
         this.index = 0;
         this.chunk += 1;
         this.chunkRows.set(this.chunk, this.rows);
@@ -824,11 +839,51 @@ export class PatternEngine {
     }
   }
 
+  // jari: 制限時間が切れた。切れた瞬間に時間切れにして (表示はすぐ出す)、残りを押し切るかどうかの追跡を始める
+  private declareLate() {
+    const deadline = this.runStartAt + this.jariLimit;
+    const rows = this.rows, index = this.index;
+    this.miss("late", deadline);
+    const fail = this.fail ?? this.retryView?.fail;
+    const band = this.bands[this.bands.length - 1];
+    if (fail) this.over = { rows, index, deadline, fail, band: band && band.to === deadline ? band : null };
+  }
+
+  // jari: 時間切れのあとの入力。押し切りの続きとして受け取ったら true (その入力は、ほかの判定に回さない)
+  private overInput(lane: string, t: number, prevInputAt: number): boolean {
+    const o = this.over;
+    if (!o) return false;
+    // 手を止めたあとの入力は、押し切りの続きではない (次の挑戦の入力として扱う)
+    if (t - Math.max(prevInputAt, o.deadline) > ARM_MS) { this.over = null; return false; }
+    // 失敗の表示を時間で消す設定のときは、押している間に譜面が出し直されないよう、最後の入力から数え直す
+    if (this.retryAt !== null && this.retryAt !== Infinity) this.retryAt = Math.max(this.retryAt, t + this.settings.jariRetryMs);
+    const row = o.rows[o.index];
+    if (!row || !row.includes(lane)) {
+      // 回し続けている皿の入力は見逃す。それ以外の押し間違いは、押し切れなかったとして追跡をやめる
+      if (!(lane === "SCR" && o.index > 0 && o.rows[o.index - 1].includes("SCR"))) this.over = null;
+      return true;
+    }
+    // 残りを 1 個押せた: お手本の「押せた所」と、入力履歴の「間に合わなかった範囲」をここまで進める
+    o.index += 1;
+    o.fail.index = o.index;
+    if (o.band) o.band.end = t;
+    if (o.index >= o.rows.length) {
+      // 最後まで押し切った: 何 ms 遅れたかを残す
+      o.fail.overMs = t - o.deadline;
+      if (o.band) o.band.overMs = o.fail.overMs;
+      this.over = null;
+    }
+    this.onChange();
+    return true;
+  }
+
   // レーンへの入力 (鍵盤は押した瞬間、スクラッチは 1 回の入力ごと)。t は起動からの ms
   onInput(lane: string, t: number) {
     const prevInputAt = this.lastInputAt;
     this.lastInputAt = t;
-    if (this.phase === "ready" || (this.phase === "done" && (this.armed || t - prevInputAt > ARM_MS))) {
+    // 時間切れのあと、そのまま押し続けている分
+    if (this.overInput(lane, t, prevInputAt)) return;
+    if (this.phase === "ready" || (this.phase === "done" && (this.armed || t - Math.max(prevInputAt, this.doneAt) > ARM_MS))) {
       this.start(t);
       return;
     }
@@ -841,6 +896,7 @@ export class PatternEngine {
       this.retryAt = null;
       this.retryView = null;
       this.retryArmed = false;
+      this.over = null;
       this.rowShownAt = t;
       this.onChange();
     }
@@ -859,7 +915,13 @@ export class PatternEngine {
       // 時間は過ぎているが、まだ次の譜面を出していなかった (描画のたびの確認より先に入力が届いた)
       this.endGrace(this.setGraceUntil);
     }
-    // jari: 制限時間を過ぎていても、ここでは時間切れにしない (最後まで押し切ったときに、何 ms 遅れたかを出す)
+    // jari: 制限時間を過ぎてからの入力 (描画のたびの確認より先に届いた)。切れた時刻で時間切れにして、
+    // この入力は、押し切りの続きとして受け取る
+    if (this.lateAt(t, 0)) {
+      this.declareLate();
+      this.overInput(lane, t, prevInputAt);
+      return;
+    }
 
     const row = this.rows[this.index];
     if (!row.includes(lane)) {
@@ -955,6 +1017,7 @@ export class PatternEngine {
       if (now >= this.retryAt) {
         this.retryAt = null;
         this.retryView = null;
+        this.over = null;
         this.rowShownAt = now;
         this.onChange();
       } else if (this.retryWaiting && !this.retryArmed && this.retryReady(now, this.lastInputAt)) {
@@ -966,9 +1029,8 @@ export class PatternEngine {
       // jari: 1 回分を入力し終えたあと、押しすぎが無いまま時間が過ぎたら、次の譜面を出す
       if (now >= this.setGraceUntil) this.endGrace(now);
     } else if (this.phase === "running" && this.lateAt(now, LATE_SLACK_MS)) {
-      // jari: 制限時間を過ぎた。押し切るのを待ち、手が止まったら (しばらく入力が無い)、時間切れにする
-      const deadline = this.runStartAt + this.jariLimit;
-      if (now - Math.max(deadline, this.lastInputAt) > OVERTIME_IDLE_MS) this.miss("late", now);
+      // jari: 制限時間を過ぎた。切れた瞬間に時間切れにする (そのまま押し切ったら、遅れた時間をあとから書き足す)
+      this.declareLate();
     } else if (this.phase === "running" && this.pressed.size > 0) {
       // 同時押しの残りが来ないまま、設定の時間を過ぎた / スクラッチの「押している扱い」が切れた = ばらけた
       const gap = this.settings.chordGap;
@@ -976,7 +1038,7 @@ export class PatternEngine {
       const timedOut = gap > 0 && now - this.rowFirstPressAt > (hasScr ? Math.max(gap, SCR_MIN_GAP_MS) : gap);
       const scrGone = this.pressed.has("SCR") && now - this.scrPressAt > Math.max(gap, SCR_HOLD_MS);
       if (timedOut || scrGone) this.miss("short", now);
-    } else if (this.phase === "done" && !this.armed && now - this.lastInputAt > ARM_MS) {
+    } else if (this.phase === "done" && !this.armed && now - Math.max(this.lastInputAt, this.doneAt) > ARM_MS) {
       this.armed = true;
       this.onChange();
     }

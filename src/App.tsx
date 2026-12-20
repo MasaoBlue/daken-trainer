@@ -1580,6 +1580,7 @@ export default function App() {
   const patternPromptRef = useRef("");
   // 間違いの種類の呼び名 (お手本の欄の「MISS」に添える)
   const patternMissTextRef = useRef<Record<PatternMissKind, string>>({ extra: "", short: "", wrong: "", early: "", late: "" });
+  const patternMissLabelRef = useRef("");
   const sustainSettingsRef = useRef<SustainSettings>(SUSTAIN_DEFAULTS);
   // 今のモードの目標回数 (Constant / Sustain で回数を選んでいるときだけ。∞ や他のモードは null)。
   // グラフの目印用に描画ループから読むので、描画のたびに最新値を入れる
@@ -2347,7 +2348,9 @@ export default function App() {
       // 入力があるまで待つ設定で、手を止めたあとの入力 (= やり直しの 1 個目の入力) も、ここでライブに戻す
       const patternMissShown = appModeRef.current === "pattern"
         && patternEngine.retryView !== null && !patternEngine.resumesOn(nowJs);
-      if (ev.kind !== "ButtonUp" && patternMissShown) {
+      // ジャリの時間切れのあと、そのまま押し続けている分も同じように入力履歴に出す (結果を表示している間も)
+      const patternOvertime = appModeRef.current === "pattern" && patternEngine.overtimeOn(nowJs);
+      if (ev.kind !== "ButtonUp" && (patternMissShown || patternOvertime)) {
         patternFollowUntilRef.current = nowJs + PATTERN_FREEZE_DELAY_MS;
       }
       if (ev.kind !== "ButtonUp" && playbackRef.current.mode !== "live"
@@ -2922,7 +2925,7 @@ export default function App() {
           // 失敗の表示を出している間に続けて入力があった: その入力の少しあとまで進めて、止め直す
           const followUntil = patternFollowUntilRef.current;
           if (followUntil !== null) {
-            if (patternRetryFrozenRef.current !== null && playbackRef.current.mode === "paused") {
+            if ((patternRetryFrozenRef.current !== null || patternEngine.failedAt !== null) && playbackRef.current.mode === "paused") {
               const v = Math.min(nowMs, followUntil);
               playbackRef.current = { mode: "paused", viewMs: v, startedAt: 0 };
               pausedMaxMsRef.current = Math.max(pausedMaxMsRef.current ?? v, v);
@@ -2969,7 +2972,7 @@ export default function App() {
             // 「続行」で間違えて入力履歴を止めている間は、お手本は過去の表示にせず、今の表示のままにする
             // (失敗の表示、そのあとは出し直した譜面と時間のバー)。間違えた時刻より前へさかのぼったときは、過去を出す
             pb.mode === "live" || (patternRetryFrozenRef.current !== null && viewNowMs >= patternRetryFrozenRef.current) ? null : viewNowMs,
-            patternPromptRef.current, patternMissTextRef.current);
+            patternPromptRef.current, patternMissTextRef.current, patternMissLabelRef.current);
           ctxRef.current.restore();
         }
       }
@@ -3231,6 +3234,7 @@ export default function App() {
   );
 
   patternPromptRef.current = t("promptStart");
+  patternMissLabelRef.current = t("patMiss");
   patternMissTextRef.current = { extra: t("patMissExtra"), short: t("patMissShort"), wrong: t("patMissWrong"), early: t("patMissEarly"), late: t("patMissLate") };
 
   // お手本のクラップの切り替え。今のモードの目標の間隔で鳴らし、入力が始まったら止める。
