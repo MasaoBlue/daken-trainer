@@ -50,8 +50,6 @@ const CLASSIC_LABELS: Record<ClassicId, TextKey> = {
   adjacent: "patAdjacent", adjrand: "patAdjRand", cross: "patCross", c4756: "pat4756",
 };
 const DIR_LABELS: Record<ClassicDir, TextKey> = { up: "patDirUp", down: "patDirDown", mixed: "patDirMixed" };
-// 回数 / 段数の選択肢の表示。0 は無限
-const countLabel = (n: number) => n === 0 ? "∞" : String(n);
 
 const fmt = (ms: number | null) => ms === null ? "—" : `${Math.round(ms)}ms`;
 
@@ -115,6 +113,8 @@ export default function PatternMode({
     || (settings.kind === "classic" && ["double", "spiral", "adjacent", "adjrand", "c4756"].includes(settings.classic))
     || (settings.kind === "trill" && [...settings.trillA, ...settings.trillB].some(n => n > 1));
 
+  // 回数 / 段数の選択肢の表示。0 は無制限
+  const countLabel = (n: number) => n === 0 ? t("patNoLimit") : String(n);
   const row = (label: string, control: ReactNode) => (
     <div className="h-6 flex items-center justify-between gap-2">
       <span className="text-xs text-muted-foreground shrink-0">{label}</span>
@@ -138,10 +138,10 @@ export default function PatternMode({
 
   const jari = settings.kind === "jari";
   // いくつかの種類で使う行 (ジャリでは並べる場所が違うので、先に作っておく)
-  // 間違えたときの扱い: 終了 = その場で終わる / 続行 = ミスを数えて続ける
+  // 間違えたときの扱い: 続行 = ミスを数えて続ける / 終了 = その場で終わる
   const onMissRow = row(t("patOnMiss"), (
     <Segmented
-      options={["end", "goOn"] as const} value={settings.missEnds ? "end" : "goOn"} disabled={locked}
+      options={["goOn", "end"] as const} value={settings.missEnds ? "end" : "goOn"} disabled={locked}
       label={v => t(v === "end" ? "patMissEnd" : "patMissGoOn")}
       onChange={(v) => set({ missEnds: v === "end" })} className="w-[84px]"
     />
@@ -281,8 +281,16 @@ export default function PatternMode({
               </Button>
               {moreOpen && (
                 <>
+                  {/* 上の 3 つはルール (何が出て、どこまでやって、いつ時間が動き出すか)、
+                      区切り線の下の 3 つは見た目 (お手本の欄の見え方だけで、判定には関係しない) */}
                   {scrRow}
                   {setsRow}
+                  {/* 譜面が出てから 1 個目を入力するまでの猶予 (過ぎると制限時間を数え始める) */}
+                  <div title={t("patJariStartLimitHint")}>
+                    {row(t("patJariStartLimit"),
+                      smallSelect(settings.jariStartLimit, PATTERN_JARI_START_LIMITS, n => n === 0 ? t("patNoLimit") : `${n}ms`, jariStartLimit => set({ jariStartLimit }), "w-[88px]"))}
+                  </div>
+                  <div className="border-t border-border my-1" />
                   {/* お手本のノーツの高さ (px)。間隔を変えても、この高さのまま */}
                   {row(t("patNoteH"), (
                     <span className="flex items-center gap-1 text-xs text-muted-foreground">
@@ -307,11 +315,6 @@ export default function PatternMode({
                       onCheckedChange={(c) => set({ jariFocus: !!c })}
                     />
                     <Label htmlFor="pattern-focus" className="text-xs cursor-pointer">{t("patJariFocus")}</Label>
-                  </div>
-                  {/* 譜面が出てから 1 個目を入力するまでの猶予 (過ぎると制限時間を数え始める) */}
-                  <div title={t("patJariStartLimitHint")}>
-                    {row(t("patJariStartLimit"),
-                      smallSelect(settings.jariStartLimit, PATTERN_JARI_START_LIMITS, n => n === 0 ? t("patNoLimit") : `${n}ms`, jariStartLimit => set({ jariStartLimit }), "w-[88px]"))}
                   </div>
                 </>
               )}

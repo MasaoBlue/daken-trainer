@@ -122,6 +122,12 @@ function drawGuide(
     const h = eng.settings.noteH;
     return { x: l.x + pad, y: yBottom - h, w: l.w - pad * 2, h, color: l.color, laneX: l.x, laneW: l.w };
   };
+  // ノーツを囲む枠。ノーツが薄いと枠がつぶれて見えなくなるので、枠の高さは 6px を下限にする
+  // (それより高いノーツは、ノーツの 1px 外側を囲む)
+  const strokeFrame = (r: { x: number; y: number; w: number; h: number }) => {
+    const fh = Math.max(6, r.h + 2);
+    ctx.strokeRect(r.x - 1, Math.round(r.y + r.h / 2 - fh / 2), r.w + 2, fh);
+  };
   const baseY = H - BOTTOM_PAD;
 
   // 補助線 (設定で出す): お手本のノーツを、入力する順 (下の段から) に薄い線でつなぐ。ノーツに隠れないよう、ノーツより先に描く。
@@ -169,7 +175,7 @@ function drawGuide(
         // 白鍵のノーツと見分けがつくよう、枠は白にしない
         if (hit || (marked && fail.kind === "short")) {
           ctx.strokeStyle = hit ? CLEAR_COLOR : MISS_COLOR; ctx.lineWidth = 2;
-          ctx.strokeRect(r.x - 1, r.y - 1, r.w + 2, r.h + 2);
+          strokeFrame(r);
         }
       }
       // その段に無いのに押したレーン: 赤い破線の枠だけ (お手本にあったノーツと見分けるため、塗りつぶさない)
@@ -178,7 +184,7 @@ function drawGuide(
         ctx.setLineDash([4, 3]);
         for (const id of fail.extra) {
           const r = noteRect(id, yBottom);
-          if (r) ctx.strokeRect(r.x - 1, r.y - 1, r.w + 2, r.h + 2);
+          if (r) strokeFrame(r);
         }
         ctx.setLineDash([]);
       }
@@ -207,12 +213,12 @@ function drawGuide(
         ctx.shadowColor = "transparent"; ctx.shadowBlur = 0;
         if (fail !== null && fail.kind === "late" && j === fail.inTime) {
           ctx.strokeStyle = MISS_COLOR; ctx.lineWidth = 2;
-          ctx.strokeRect(r.x - 1, r.y - 1, r.w + 2, r.h + 2);
+          strokeFrame(r);
         }
         const hit = marked ? fail.pressed.includes(id) : fail === null && j === done && eng.pressed.has(id);
         if (hit || (marked && fail.kind === "short")) {
           ctx.strokeStyle = hit ? CLEAR_COLOR : MISS_COLOR; ctx.lineWidth = 2;
-          ctx.strokeRect(r.x - 1, r.y - 1, r.w + 2, r.h + 2);
+          strokeFrame(r);
         }
       }
     }
@@ -224,7 +230,7 @@ function drawGuide(
       ctx.setLineDash([2, 2]);
       for (const id of fail.extra) {
         const r = noteRect(id, y);
-        if (r) ctx.strokeRect(r.x - 1, r.y - 1, r.w + 2, r.h + 2);
+        if (r) strokeFrame(r);
       }
       ctx.setLineDash([]);
       // 押し間違い・順番ミス: 押すはずだったノーツの中心から、押した場所の中心へ矢印を引く
@@ -402,7 +408,7 @@ function drawGuide(
         // 同時押しの途中: もう入力したレーンは緑の枠で示す
         if (j === 0 && eng.pressed.has(id)) {
           ctx.strokeStyle = CLEAR_COLOR; ctx.lineWidth = 2;
-          ctx.strokeRect(r.x - 1, r.y - 1, r.w + 2, r.h + 2);
+          strokeFrame(r);
         }
       }
     }
@@ -509,7 +515,8 @@ function drawStrip(
   const cw = ctx.measureText(countText).width;
   ctx.font = "12px monospace";
   ctx.fillStyle = "#a1a1aa";
-  ctx.fillText(` / ${total > 0 ? total : "∞"}`, 8 + cw, ty);
+  // 終わりの無い設定 (無制限) では、数だけを出す
+  if (total > 0) ctx.fillText(` / ${total}`, 8 + cw, ty);
 
   // 判定と、間違いの種類
   let text = "", color = MISS_COLOR;

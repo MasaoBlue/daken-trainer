@@ -84,7 +84,8 @@ export const PATTERN_JARI_COUNTS: ReadonlyArray<number> = [3, 4, 5, 6, 7, 8, 9, 
 export const PATTERN_JARI_LIMITS: ReadonlyArray<number> = [0, 100, 150, 200, 300, 400, 500, 700, 1000, 1500, 2000];
 export type PatternJariLimitBy = "ms" | "note";
 export type PatternJariView = "static" | "scroll";
-export const PATTERN_JARI_VIEWS: ReadonlyArray<PatternJariView> = ["static", "scroll"];
+// 画面に並べる順 (スクロールの「あり」「なし」)
+export const PATTERN_JARI_VIEWS: ReadonlyArray<PatternJariView> = ["scroll", "static"];
 export const PATTERN_JARI_LIMIT_BYS: ReadonlyArray<PatternJariLimitBy> = ["ms", "note"];
 // 0 は制限なし
 export const PATTERN_JARI_NOTE_DIVS: ReadonlyArray<number> = [0, 8, 12, 16, 24, 32, 48, 64];
@@ -119,7 +120,7 @@ export const PATTERN_TRILL_REPEATS: ReadonlyArray<number> = [1, 2, 3, 4, 6, 8, 1
 export const PATTERN_TRILL_MAX_KEYS = 7;
 
 export const PATTERN_DEFAULTS: PatternSettings = {
-  kind: "jari", sightCount: 7, sightSets: 0, jariCount: 7, jariLimit: 0, jariLimitBy: "note", jariNoteDiv: 16, jariView: "static", jariLink: false, jariFocus: false, jariStartLimit: 0, jariRetryMs: 0, streamCount: 20, visible: 3, pitch: 20, noteH: 8, chordGap: 0, chordRepeat: true, missEnds: true, includeScr: false, chordSizes: [2],
+  kind: "jari", sightCount: 7, sightSets: 0, jariCount: 7, jariLimit: 0, jariLimitBy: "note", jariNoteDiv: 8, jariView: "scroll", jariLink: false, jariFocus: false, jariStartLimit: 0, jariRetryMs: 0, streamCount: 20, visible: 3, pitch: 20, noteH: 8, chordGap: 0, chordRepeat: true, missEnds: false, includeScr: false, chordSizes: [2],
   classic: "stairs", classicDir: "up", adjacentCount: 2,
   trillA: [1], trillB: [1], trillRepeat: 4, trillAdjacent: true,
 };
