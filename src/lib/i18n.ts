@@ -157,7 +157,7 @@ const ja = {
   patMissExtra: "押しすぎ",
   patMissShort: "足りない",
   patMissWrong: "誤入力",
-  patMissEarly: "順番違い",
+  patMissEarly: "順番間違い",
   patMissLate: "時間切れ",
   patJariLimit: "制限時間",
   patJariStartLimit: "開始まで",

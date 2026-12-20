@@ -13,7 +13,7 @@ import type { TFn, TextKey } from "@/lib/i18n";
 import {
   CLASSIC_DIRS, CLASSIC_IDS, PATTERN_ADJACENT_COUNTS, PATTERN_JARI_COUNTS, PATTERN_JARI_LIMITS, PATTERN_JARI_LIMIT_BYS, PATTERN_JARI_NOTE_DIVS, PATTERN_JARI_VIEWS, resolveJariLimitMs, PATTERN_JARI_RETRIES, PATTERN_JARI_START_LIMITS, patternIsSets, patternSetSize, PATTERN_CHORD_SIZES, PATTERN_KINDS_SHOWN, PATTERN_SIGHT_COUNTS,
   PATTERN_CHORD_GAPS, PATTERN_PITCHES, PATTERN_TRILL_KEYS, PATTERN_TRILL_REPEATS, PATTERN_SIGHT_SETS, PATTERN_STREAM_COUNTS, PATTERN_VISIBLES, classicHasDir, patternGoal, trillPairs,
-  type ClassicDir, type ClassicId, type PatternEngine, type PatternKind, type PatternMissKind, type PatternSettings,
+  type ClassicDir, type ClassicId, type PatternEngine, type PatternKind, type PatternSettings,
 } from "@/lib/pattern";
 
 // Pattern モード: お手本の譜面 (レーンの見出しの上に固定で表示) を、下の段から順に入力する。
@@ -45,7 +45,6 @@ const CLASSIC_LABELS: Record<ClassicId, TextKey> = {
   adjacent: "patAdjacent", adjrand: "patAdjRand", cross: "patCross", c4756: "pat4756",
 };
 const DIR_LABELS: Record<ClassicDir, TextKey> = { up: "patDirUp", down: "patDirDown", mixed: "patDirMixed" };
-const MISS_LABELS: Record<PatternMissKind, TextKey> = { extra: "patMissExtra", short: "patMissShort", wrong: "patMissWrong", early: "patMissEarly", late: "patMissLate" };
 // 回数 / 段数の選択肢の表示。0 は無限
 const countLabel = (n: number) => n === 0 ? "∞" : String(n);
 
@@ -82,10 +81,8 @@ export default function PatternMode({
   // 入力する量 (認識は譜面の回数、ほかは段数)。0 は無限
   const goalCount = patternGoal(settings);
   const infinite = goalCount === 0;
-  // 進捗に出す数。認識を 1 回だけやるときは、回数 (0 か 1) ではなくノーツの数で見せる
+  // 1 回分だけやる設定か (目的の文を、回数ではなくノーツの数で書く)
   const singleSet = !stream && goalCount === 1;
-  const total = singleSet ? setSize : goalCount;
-  const shown = phase === "ready" ? 0 : singleSet ? engine.index : engine.count;
   const set = (patch: Partial<PatternSettings>) => onSettingsChange({ ...settings, ...patch });
   // 同時押しが出る設定か (同時の猶予の行を出すかどうか)
   const hasChord = settings.kind === "scratch" || settings.kind === "chord"
@@ -165,7 +162,7 @@ export default function PatternMode({
     ? t("patGoalTrill", { a: settings.trillA.join("/"), b: settings.trillB.join("/"), amount })
     : t("patGoalClassic", { name: classicName, amount });
 
-  // 結果の詳細 (最大 3 行)。認識の練習は「出てから押すまで」、ほかは「1 段あたり」を主に見る
+  // 結果の時間 (最大 2 行)。認識の練習は「出てから押すまで」、ほかは「1 段あたり」を主に見る
   const details: [string, string][] = [];
   if (result) {
     if (!stream) {
@@ -173,9 +170,6 @@ export default function PatternMode({
     } else {
       details.push([t("patPerRow"), fmt(result.avgRowMs)]);
     }
-    // ミス: 間違えて終わったときはその種類 (多い / 足りない / 誤入力)、続行の設定なら数
-    if (engine.fail) details.push([t("patMiss"), t(MISS_LABELS[engine.fail.kind])]);
-    else if (!strict) details.push([t("patMiss"), String(result.misses)]);
     // 詳細は 3 行まで
     if (stream && result.avgSkewMs !== null && details.length < 3) details.push([t("patSkew"), fmt(result.avgSkewMs)]);
   }
@@ -379,42 +373,9 @@ export default function PatternMode({
           {emphasize(goal)}
         </div>
 
-        {/* 進捗 */}
-        <div className="border-t border-border pt-2">
-          <div className={cn(
-            "text-3xl font-bold tabular-nums text-center leading-tight",
-            locked || result || shown > 0 ? "text-foreground" : "text-zinc-700",
-          )}>
-            {/* 結果が出ているときは、0 でも数を出す (無限を 1 つも入力できずに終えたとき) */}
-            {result || shown > 0 ? shown : "—"}
-            <span className="text-sm font-normal text-muted-foreground"> / {infinite ? "∞" : total}</span>
-          </div>
-          {/* 無限は終わりが無いので、バーは空のままにする (高さは変えない) */}
-          <div className="h-1 mt-1.5 rounded-full bg-muted overflow-hidden">
-            <div className="h-full bg-primary" style={{ width: infinite ? 0 : `${Math.min(100, (shown / total) * 100)}%` }} />
-          </div>
-        </div>
-
-        {/* 結果 + 次に何をすればよいか。高さは「判定 1 行 + 詳細 3 行 + 案内 1 行」ぶんで固定する */}
-        <div className="h-[112px] flex flex-col justify-center gap-1 text-xs">
-          {result && (
-            <div className={cn(
-              "text-base font-bold text-center",
-              result.verdict === "failed" ? "text-red-400" : "text-green-400",
-            )}>
-              {result.verdict === "clear" ? "CLEAR!" : result.verdict === "finish" ? "FINISH!" : "FAILED"}
-            </div>
-          )}
-          {/* 進行中のミスの数 (ミスしても続ける設定のときだけ) */}
-          {phase === "running" && !strict && (
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">{t("patMiss")}</span>
-              {/* 直前の間違いの種類も添える */}
-              <span className={cn("tabular-nums", engine.misses > 0 && "text-red-400")}>
-                {engine.misses}{engine.lastMissKind && `（${t(MISS_LABELS[engine.lastMissKind])}）`}
-              </span>
-            </div>
-          )}
+        {/* 進み具合、判定、ミスの数と種類は、入力の位置のすぐ下の帯に出す (patternDraw.ts)。ここには出さない */}
+        {/* 結果の時間 + 次に何をすればよいか。高さは「詳細 2 行 + 案内 1 行」ぶんで固定する */}
+        <div className="h-[72px] border-t border-border pt-2 flex flex-col justify-center gap-1 text-xs">
           {details.map(([k, v]) => (
             <div key={k} className="flex justify-between">
               <span className="text-muted-foreground">{k}</span>

@@ -198,6 +198,9 @@ function firstSpanFrom(spans: Span[], t: number): number {
 // スタートボタン + スクラッチでお手本を動かすとき、1 段動かす間隔
 const PATTERN_SCROLL_STEP_MS = 70;
 
+// Pattern で間違えて入力履歴を止めるとき、最後の入力のノーツが見出しのすぐ下で切れないよう、
+// 少なくともこの高さ (px) ぶんは進めてから止める
+const PATTERN_FREEZE_MIN_PX = 28;
 // 赤い枠で囲むノーツを探すとき、指定の時刻よりこの時間だけ後に始まったノーツまで含める
 const FRAME_SLACK_MS = 30;
 
@@ -223,8 +226,10 @@ function drawTimeline(
   gridSub: 4 | 8 | 16,
   // グラフでマウスを乗せている点に対応する入力 (そのノーツだけを明るく残し、ほかを暗くする)。無ければ null
   mark: { laneId: string; t: number } | null,
-  // 赤い枠で囲むノーツ (Pattern で間違いのもとになった入力)。レーンごとに、時刻 t までに始まった最後のノーツを囲む
-  frames: ReadonlyArray<{ laneId: string; t: number }> | null = null,
+  // 枠で囲むノーツ (Pattern で間違えたとき)。レーンごとに、時刻 t までに始まった最後のノーツを囲む。
+  // ok が無いものは間違いのもとになった入力 (赤い点線の枠)、ok のものは正しく押せた入力 (緑の枠)。
+  // お手本の欄の印と同じ見た目にして、上と下の対応が分かるようにする
+  frames: ReadonlyArray<{ laneId: string; t: number; ok?: boolean }> | null = null,
   // 青く塗る時間の範囲 (Pattern のジャリで、制限時間に収まる範囲。この中の入力は間に合っている)。
   // end があれば、to〜end を赤く塗る (間に合わなかった範囲)。overMs があれば、遅れた時間を数字で出す
   bands: ReadonlyArray<PatternBand> | null = null,
@@ -366,12 +371,21 @@ function drawTimeline(
         const startMarkerTop    = Math.max(startMarkerBottom - TICK_H, HEADER_H);
         if (startMarkerBottom > startMarkerTop) {
           ctx.fillStyle = color; ctx.fillRect(lx, startMarkerTop, lw, startMarkerBottom - startMarkerTop);
-          // 間違いのもとになったノーツ: 赤い枠で囲む (検知の時刻のずれを見込んで、少し後に始まったものまで含める)
-          const frame = frames?.find(f => f.laneId === lane.id);
-          if (frame && span.start <= frame.t + FRAME_SLACK_MS
-            && (si + 1 >= spans.length || spans[si + 1].start > frame.t + FRAME_SLACK_MS)) {
+          // Pattern で間違えたとき: 間違いのもとになったノーツは赤い点線の枠、正しく押せたノーツは緑の枠で囲む
+          // (検知の時刻のずれを見込んで、少し後に始まったものまで含める。両方に当たるときは赤を優先する)
+          const hitBy = (f: { laneId: string; t: number }) => f.laneId === lane.id && span.start <= f.t + FRAME_SLACK_MS
+            && (si + 1 >= spans.length || spans[si + 1].start > f.t + FRAME_SLACK_MS);
+          const frame = frames ? frames.find(f => !f.ok && hitBy(f)) ?? frames.find(f => f.ok && hitBy(f)) : undefined;
+          if (frame && !frame.ok) {
             ctx.strokeStyle = "#f87171"; ctx.lineWidth = 2;
+            ctx.setLineDash([2, 2]);
             ctx.strokeRect(lx - 1, startMarkerTop - 1, lw + 2, startMarkerBottom - startMarkerTop + 2);
+            ctx.setLineDash([]);
+          } else if (frame) {
+            ctx.globalAlpha = 0.85;
+            ctx.strokeStyle = "#4ade80"; ctx.lineWidth = 2;
+            ctx.strokeRect(lx - 1, startMarkerTop - 1, lw + 2, startMarkerBottom - startMarkerTop + 2);
+            ctx.globalAlpha = 1.0;
           }
         }
       }
@@ -1317,6 +1331,10 @@ export default function App() {
   // 緑数字
   const [_greenNum, setGreenNum] = useState(GREEN_NUM_DEFAULT);
   const greenNumRef = useRef(GREEN_NUM_DEFAULT);
+  // Pattern で間違えてから (またはそのあとの入力から)、入力履歴を止めるまでの時間。
+  // 表示の速さによっては PATTERN_FREEZE_DELAY_MS が数 px にしかならないので、px でも下限を持つ
+  const patternFreezeDelay = () => Math.max(PATTERN_FREEZE_DELAY_MS,
+    PATTERN_FREEZE_MIN_PX * (greenNumRef.current * 1000 / 600) / (CANVAS_H - 1 - HEADER_H));
   const [greenNumText, setGreenNumText] = useState(String(GREEN_NUM_DEFAULT));
 
   // クラップ音 (発火タイミングは handleScrInput の入力判定 1 箇所に集約)
@@ -2350,8 +2368,10 @@ export default function App() {
         && patternEngine.retryView !== null && !patternEngine.resumesOn(nowJs);
       // ジャリの時間切れのあと、そのまま押し続けている分も同じように入力履歴に出す (結果を表示している間も)
       const patternOvertime = appModeRef.current === "pattern" && patternEngine.overtimeOn(nowJs);
-      if (ev.kind !== "ButtonUp" && (patternMissShown || patternOvertime)) {
-        patternFollowUntilRef.current = nowJs + PATTERN_FREEZE_DELAY_MS;
+      // 間違えて終わったあと、勢いで押した分も同じ (次の挑戦が始まる入力は除く)。最後に押した所まで見えるようにする
+      const patternFailedShown = appModeRef.current === "pattern" && patternEngine.failedAt !== null && !patternEngine.restartsOn(nowJs);
+      if (ev.kind !== "ButtonUp" && (patternMissShown || patternOvertime || patternFailedShown)) {
+        patternFollowUntilRef.current = nowJs + patternFreezeDelay();
       }
       if (ev.kind !== "ButtonUp" && playbackRef.current.mode !== "live"
         && !(appModeRef.current === "pattern" && patternEngine.phase === "done") && !patternMissShown) {
@@ -2911,7 +2931,7 @@ export default function App() {
           // 「続行」で間違えたときも、失敗の表示を出している間は同じように止める
           const retryFail = patternEngine.retryView?.fail ?? null;
           const failedAt = patternEngine.failedAt ?? retryFail?.at ?? null;
-          if (failedAt !== null && patternFrozenAtRef.current !== failedAt && nowMs >= failedAt + PATTERN_FREEZE_DELAY_MS) {
+          if (failedAt !== null && patternFrozenAtRef.current !== failedAt && nowMs >= failedAt + patternFreezeDelay()) {
             patternFrozenAtRef.current = failedAt;
             if (retryFail === null) patternRetryFrozenRef.current = null;
             else if (patternRetryFrozenRef.current === null) patternRetryFrozenRef.current = failedAt;
@@ -2957,7 +2977,11 @@ export default function App() {
             const f = patternOn
               ? patternEngine.fail ?? patternEngine.retryView?.fail ?? (patternRetryFrozenRef.current !== null ? patternRetryFailRef.current : null)
               : null;
-            return f ? (f.kind === "short" ? f.pressed : f.extra).map(laneId => ({ laneId, t: f.at })) : null;
+            if (!f) return null;
+            return [
+              ...(f.kind === "short" ? f.pressed : f.extra).map(laneId => ({ laneId, t: f.at })),
+              ...(f.ok ?? []).map(o => ({ laneId: o.lane, t: o.at, ok: true })),
+            ];
           })(),
           // Pattern のジャリ: 1 個目の入力から制限時間までの範囲を青く塗る
           patternOn ? patternEngine.limitBands(nowMs) : null);

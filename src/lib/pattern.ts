@@ -465,6 +465,9 @@ export interface PatternFail {
   ahead?: number;       // early のとき: 先に押してしまったノーツの段が、譜面の何番目か
   overMs?: number;      // late で、制限時間を過ぎてから最後まで押し切ったとき: 何 ms 遅れたか
   inTime?: number;      // late のとき: 制限時間のうちに入力し終えていた段の数 (この番号の段で時間が切れた)
+  // jari: この挑戦で正しく押せた入力 (レーンと時刻)。入力履歴の、対応するノーツを緑の枠で囲むために使う。
+  // 時間切れのときは、制限時間に間に合った分だけ
+  ok?: { lane: string; at: number }[];
 }
 
 // jari: 制限時間に収まる時間の範囲 (from〜to)。入力履歴に色を付けるために使う。
@@ -686,6 +689,8 @@ export class PatternEngine {
   // jari: 時刻 t の入力が、時間切れのあとの押し切りの続きとして扱われるか (その入力を onInput に渡す前に呼ぶ)。
   // 画面側が、時間切れのあとに押した分も入力履歴に出すために使う
   overtimeOn(t: number) { return this.over !== null && t - Math.max(this.lastInputAt, this.over.deadline) <= ARM_MS; }
+  // 結果を出している間、時刻 t の入力で次の挑戦が始まるか (その入力を onInput に渡す前に呼ぶ)
+  restartsOn(t: number) { return this.phase === "done" && (this.armed || t - Math.max(this.lastInputAt, this.doneAt) > ARM_MS); }
   // 失敗の表示を、次の入力があるまで出したままにしているか
   get retryWaiting() { return this.retryAt === Infinity; }
   // その間、時刻 t の入力で出し直してよいか: 間違えた勢いで押した分で進まないよう、
@@ -798,9 +803,15 @@ export class PatternEngine {
     this.over = null;
     // 時間切れ: 制限時間のうちに入力し終えていた段の数 (今の譜面の分だけ数える)
     let inTime: number | undefined;
-    if (kind === "late" && this.jariLimit > 0) {
-      const deadline = this.runStartAt + this.jariLimit;
-      inTime = this.log.filter(e => e.set === this.chunk && e.at <= deadline).length;
+    let ok: { lane: string; at: number }[] | undefined;
+    if (this.settings.kind === "jari") {
+      let hits = this.log.filter(e => e.set === this.chunk);
+      if (kind === "late" && this.jariLimit > 0) {
+        const deadline = this.runStartAt + this.jariLimit;
+        hits = hits.filter(e => e.at <= deadline);
+        inTime = hits.length;
+      }
+      ok = hits.flatMap(e => e.row.map(lane => ({ lane, at: e.at })));
     }
     // jari: 1 個目を入力しないまま「開始まで」が切れて数え始めていたなら、その範囲を残す
     if (this.index === 0 && this.jariLimit > 0 && this.retryAt === null && t >= this.startDeadline) this.addBand(this.startDeadline);
@@ -817,7 +828,7 @@ export class PatternEngine {
     this.pressed.clear();
     if (this.strict) {
       this.failLanes = lanes;
-      this.fail = { kind, at: t, row, index, pressed, extra, prev, ahead, overMs, inTime };
+      this.fail = { kind, at: t, row, index, pressed, extra, prev, ahead, overMs, inTime, ok };
       if (this.settings.kind === "jari") this.retryRows = this.rows;
       this.finish(t, true);
     } else {
@@ -827,7 +838,7 @@ export class PatternEngine {
         this.retryArmed = false;
         const left = this.rows.slice(this.index);
         // 譜面を止めたまま出すときは、譜面をまるごと出す (間違えた段は fail.index)
-        this.retryView = { rows: this.staticView ? this.rows : prev ? [row, ...left] : left, fail: { kind, at: t, row, index, pressed, extra, prev, ahead, overMs, inTime } };
+        this.retryView = { rows: this.staticView ? this.rows : prev ? [row, ...left] : left, fail: { kind, at: t, row, index, pressed, extra, prev, ahead, overMs, inTime, ok } };
         this.index = 0;
         this.chunk += 1;
         this.chunkRows.set(this.chunk, this.rows);

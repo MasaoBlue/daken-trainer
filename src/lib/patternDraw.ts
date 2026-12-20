@@ -112,23 +112,27 @@ function drawGuide(
     ctx.globalAlpha = 1;
   };
 
-  // 押しすぎ・先走り: その段に無いのに押したレーンの横に、間違いの種類を札で出す (何が起きたかを、起きた場所で読めるように)
-  const drawTag = (fail: PatternFail, row: number) => {
+  // 押しすぎ・順番ミス: その段に無いのに押したレーンの横に、間違いの種類を札で出す (何が起きたかを、起きた場所で読めるように)
+  // avoid は、札を置きたくない側のレーン (押すはずだったノーツのレーン。そこから矢印が来る)
+  const drawTag = (fail: PatternFail, row: number, avoid?: string) => {
     if (fail.kind !== "extra" && fail.kind !== "early") return;
     const r = fail.extra.length > 0 ? noteRect(fail.extra[0], baseY - row * pitch) : null;
     if (!r) return;
     ctx.font = "bold 12px monospace";
     const text = missText[fail.kind];
     const w = Math.ceil(ctx.measureText(text).width) + 12, h = 18;
-    // レーンの右に置く。右に入らないときは左に置く
-    let x = r.laneX + r.laneW + 3;
-    if (x + w > width) x = r.laneX - 3 - w;
+    // レーンの右に置く。右に入らないとき・右から矢印が来るときは左に置く (左に入らなければ右のまま)
+    const right = r.laneX + r.laneW + 3, left = r.laneX - 3 - w;
+    const from = avoid ? laneX.get(avoid) : undefined;
+    const preferLeft = from !== undefined && from.x > r.laneX;
+    const x = (preferLeft && left >= 0) || right + w > width ? left : right;
     const y = Math.max(1, Math.min(H - LIMIT_BAR_H - 1 - h, Math.round(r.y + r.h / 2 - h / 2)));
-    // 下のノーツが透けて見えるよう、背景は少し透かす (枠は付けない)
-    ctx.fillStyle = "rgba(11, 11, 11, 0.7)";
-    ctx.fillRect(x, y, w, h);
-    ctx.fillStyle = MISS_COLOR;
+    // ノーツに重なっても下が見えるよう、背景は付けない。文字が埋もれないよう、暗い縁取りだけ付ける
     ctx.textAlign = "center";
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = "rgba(11, 11, 11, 0.9)"; ctx.lineWidth = 3;
+    ctx.strokeText(text, x + w / 2, y + 13);
+    ctx.fillStyle = MISS_COLOR;
     ctx.fillText(text, x + w / 2, y + 13);
     ctx.textAlign = "left";
   };
@@ -170,7 +174,6 @@ function drawGuide(
   // 譜面を止めたまま出す: 譜面をまるごとその場に置き、下から done 段 (入力できた段) を薄くする。
   // fail があれば、間違えた段 (fail.index) に「正解と実際」の印を付ける (印の付け方は drawMarked と同じ)
   const drawStatic = (rows: PatternRow[], done: number, fail: PatternFail | null, doneAlpha = DONE_ALPHA) => {
-    if (fail) tintLanes(fail.kind === "short" ? fail.row.filter(l => !fail.pressed.includes(l)) : fail.extra, 0.3);
     for (let j = rows.length - 1; j >= 0; j--) {
       const yBottom = baseY - j * pitch;
       const marked = fail !== null && j === fail.index;
@@ -185,9 +188,9 @@ function drawGuide(
         // 時間切れのときは、制限時間に間に合った段までを緑で囲む。時間が切れた段は赤で囲み、それより後は囲まない
         const okRows = fail === null ? 0 : fail.kind === "late" && fail.inTime !== undefined ? Math.min(done, fail.inTime) : done;
         if (j < okRows) {
-          ctx.globalAlpha = 0.55;
-          ctx.strokeStyle = CLEAR_COLOR; ctx.lineWidth = 1;
-          ctx.strokeRect(r.x - 0.5, r.y - 0.5, r.w + 1, r.h + 1);
+          ctx.globalAlpha = 0.85;
+          ctx.strokeStyle = CLEAR_COLOR; ctx.lineWidth = 2;
+          ctx.strokeRect(r.x - 1, r.y - 1, r.w + 2, r.h + 2);
           ctx.globalAlpha = 1;
         } else if (fail !== null && fail.kind === "late" && j === fail.inTime) {
           ctx.strokeStyle = MISS_COLOR; ctx.lineWidth = 2;
@@ -200,33 +203,37 @@ function drawGuide(
         }
       }
     }
-    // その段に無いのに押したレーン: 間違えた段の高さに、赤い破線の枠だけを出す。
+    // その段に無いのに押したレーン: 間違えた段の高さに、赤い点線の枠だけを出す (ノーツの無かった場所なので、塗りつぶさない)。
     // 最後のノーツのあとに押しすぎたときは、間違えた段が譜面の外 (最後のノーツの 1 つ上) になる
     if (fail) {
+      const y = baseY - fail.index * pitch;
       ctx.strokeStyle = MISS_COLOR; ctx.lineWidth = 2;
-      ctx.setLineDash([4, 3]);
+      ctx.setLineDash([2, 2]);
       for (const id of fail.extra) {
-        const r = noteRect(id, baseY - fail.index * pitch);
+        const r = noteRect(id, y);
         if (r) ctx.strokeRect(r.x - 1, r.y - 1, r.w + 2, r.h + 2);
       }
       ctx.setLineDash([]);
-    }
-    // 先走り: 先に押してしまったノーツを赤い枠で囲み、間違えた段の破線の枠と縦の線でつなぐ
-    // (「このノーツを、ここで押した」と分かるように)
-    if (fail && fail.ahead !== undefined) {
-      ctx.strokeStyle = MISS_COLOR; ctx.lineWidth = 2;
-      for (const id of fail.extra) {
-        const from = noteRect(id, baseY - fail.index * pitch);
-        const to = noteRect(id, baseY - fail.ahead * pitch);
-        if (!from || !to) continue;
-        ctx.strokeRect(to.x - 1, to.y - 1, to.w + 2, to.h + 2);
-        const cx = Math.round(to.x + to.w / 2);
-        if (from.y - 2 > to.y + to.h + 2) {
-          ctx.beginPath(); ctx.moveTo(cx, to.y + to.h + 2); ctx.lineTo(cx, from.y - 2); ctx.stroke();
+      // 押し間違い・順番ミス: 押すはずだったノーツの中心から、押した場所の中心へ矢印を引く
+      // (「ここを押すはずが、こっちを押した」と分かるように。始点には丸を置く)
+      const want = fail.kind === "wrong" || fail.kind === "early" ? fail.row[0] : undefined;
+      const a = want !== undefined ? noteRect(want, y) : null;
+      if (a) {
+        for (const id of fail.extra) {
+          const b = noteRect(id, y);
+          if (!b || id === want) continue;
+          const x1 = Math.round(a.x + a.w / 2), x2 = Math.round(b.x + b.w / 2), cy = Math.round(a.y + a.h / 2);
+          const dir = x2 > x1 ? 1 : -1;
+          ctx.strokeStyle = MISS_COLOR; ctx.fillStyle = MISS_COLOR; ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.moveTo(x1, cy); ctx.lineTo(x2 - dir * 5, cy); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(x2, cy); ctx.lineTo(x2 - dir * 6, cy - 3); ctx.lineTo(x2 - dir * 6, cy + 3); ctx.closePath(); ctx.fill();
+          // 始点の丸。白や青のノーツの上でも見えるよう、暗い縁を付ける
+          ctx.beginPath(); ctx.arc(x1, cy, 3, 0, Math.PI * 2); ctx.fill();
+          ctx.strokeStyle = "rgba(11, 11, 11, 0.8)"; ctx.lineWidth = 1; ctx.stroke();
         }
       }
+      drawTag(fail, fail.index, want);
     }
-    if (fail) drawTag(fail, fail.index);
   };
 
   // 段を下ろす見え方で、間違えたときの表示。
